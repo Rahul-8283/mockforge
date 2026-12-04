@@ -1,0 +1,54 @@
+version: 1
+mode: auto # record | replay | auto
+
+proxy:
+  listen: 127.0.0.1:8899
+  allowlist:
+    - api.openai.com
+    - api.razorpay.com
+    - api.twilio.com
+
+storage:
+  dir: .mockforge
+  format: yaml # yaml | json
+
+matching:
+  ignore_headers:
+    - Authorization
+    - Proxy-Authorization
+    - X-Request-Id
+    - Date
+    - User-Agent
+    - Cookie
+  ignore_json_fields:
+    - timestamp
+    - created_at
+    - updated_at
+    - nonce
+    - request_id
+    - idempotency_key
+  route_templates:
+    - POST /v1/orders
+    - GET /v1/orders/:id
+    - POST /v1/orders/:id/capture
+
+webhooks:
+  target_base_url: http://localhost:3000
+  secrets:
+    razorpay: ${MOCKFORGE_RAZORPAY_WEBHOOK_SECRET}
+    stripe: ${MOCKFORGE_STRIPE_WEBHOOK_SECRET}
+
+chaos:
+  hot_reload: true
+  rules: []
+
+synthesis:
+  enabled: false
+  provider: gemini # gemini | claude | openai
+  max_repair_retries: 2
+
+verify:
+  sample_per_route: 1
+  fail_on_removed_field: true
+  fail_on_type_change: true
+  fail_on_added_field: false

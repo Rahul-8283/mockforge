@@ -1,0 +1,166 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"slices"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Mode controls how MockForge handles intercepted requests.
+type Mode string
+
+const (
+	ModeAuto   Mode = "auto"
+	ModeRecord Mode = "record"
+	ModeReplay Mode = "replay"
+)
+
+// Config represents the top-level mockforge.yaml configuration.
+type Config struct {
+	Version   int             `yaml:"version"`
+	Mode      Mode            `yaml:"mode"`
+	Proxy     ProxyConfig     `yaml:"proxy"`
+	Storage   StorageConfig   `yaml:"storage"`
+	Matching  MatchingConfig  `yaml:"matching"`
+	Webhooks  WebhooksConfig  `yaml:"webhooks"`
+	Chaos     ChaosConfig     `yaml:"chaos"`
+	Synthesis SynthesisConfig `yaml:"synthesis"`
+	Verify    VerifyConfig    `yaml:"verify"`
+}
+
+// ProxyConfig configures the local MITM listener and host allowlist.
+type ProxyConfig struct {
+	Listen    string   `yaml:"listen"`
+	Allowlist []string `yaml:"allowlist"`
+}
+
+// StorageConfig configures cassette persistence and index location.
+type StorageConfig struct {
+	Dir    string `yaml:"dir"`
+	Format string `yaml:"format"`
+}
+
+// MatchingConfig configures semantic request normalization and route templates.
+type MatchingConfig struct {
+	IgnoreHeaders    []string `yaml:"ignore_headers"`
+	IgnoreJSONFields []string `yaml:"ignore_json_fields"`
+	RouteTemplates   []string `yaml:"route_templates"`
+}
+
+// WebhooksConfig configures async local webhook delivery targets and signing secrets.
+type WebhooksConfig struct {
+	TargetBaseURL string            `yaml:"target_base_url"`
+	Secrets       map[string]string `yaml:"secrets"`
+}
+
+// ChaosConfig configures fault injection rules and live hot-reloading.
+type ChaosConfig struct {
+	HotReload bool        `yaml:"hot_reload"`
+	Rules     []ChaosRule `yaml:"rules"`
+}
+
+// ChaosRule defines fault behavior for matching routes.
+type ChaosRule struct {
+	Name            string            `yaml:"name"`
+	Enabled         bool              `yaml:"enabled"`
+	Match           string            `yaml:"match"`
+	LatencyMS       int               `yaml:"latency_ms"`
+	JitterMS        int               `yaml:"jitter_ms"`
+	FailAttempts    int               `yaml:"fail_attempts"`
+	FailStatus      int               `yaml:"fail_status"`
+	FailHeaders     map[string]string `yaml:"fail_headers"`
+	SSEDropAtChunk  int               `yaml:"sse_drop_at_chunk"`
+	TCPResetMidBody bool              `yaml:"tcp_reset_mid_body"`
+}
+
+// SynthesisConfig configures AI cache-miss synthesis and scenario compilation.
+type SynthesisConfig struct {
+	Enabled          bool   `yaml:"enabled"`
+	Provider         string `yaml:"provider"`
+	Model            string `yaml:"model,omitempty"`
+	MaxRepairRetries int    `yaml:"max_repair_retries"`
+}
+
+// VerifyConfig configures live API schema drift verification.
+type VerifyConfig struct {
+	SamplePerRoute     int  `yaml:"sample_per_route"`
+	FailOnRemovedField bool `yaml:"fail_on_removed_field"`
+	FailOnTypeChange   bool `yaml:"fail_on_type_change"`
+	FailOnAddedField   bool `yaml:"fail_on_added_field"`
+}
+
+// Default returns baseline configuration values.
+func Default() Config {
+	return Config{
+		Version: 1,
+		Mode:    ModeAuto,
+		Proxy: ProxyConfig{
+			Listen: "127.0.0.1:8899",
+		},
+		Storage: StorageConfig{
+			Dir:    ".mockforge",
+			Format: "yaml",
+		},
+		Matching: MatchingConfig{
+			IgnoreHeaders: []string{
+				"Authorization", "Proxy-Authorization", "X-Request-Id", "Date", "User-Agent", "Cookie",
+			},
+			IgnoreJSONFields: []string{
+				"timestamp", "created_at", "updated_at", "nonce", "request_id", "idempotency_key",
+			},
+		},
+		Synthesis: SynthesisConfig{
+			Provider:         "gemini",
+			MaxRepairRetries: 2,
+		},
+		Verify: VerifyConfig{
+			SamplePerRoute:     1,
+			FailOnRemovedField: true,
+			FailOnTypeChange:   true,
+		},
+	}
+}
+
+// Load reads a YAML file, expands ${ENV} placeholders, applies defaults, and validates.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return cfg, fmt.Errorf("read config %q: %w", path, err)
+	}
+	expanded := os.ExpandEnv(string(raw))
+	if err := yaml.Unmarshal([]byte(expanded), &cfg); err != nil {
+		return cfg, fmt.Errorf("parse config %q: %w", path, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+// Validate enforces structural and runtime constraints.
+func (c Config) Validate() error {
+	if c.Version != 1 {
+		return fmt.Errorf("unsupported config version %d (expected 1)", c.Version)
+	}
+	if !slices.Contains([]Mode{ModeAuto, ModeRecord, ModeReplay}, c.Mode) {
+		return fmt.Errorf("invalid mode %q", c.Mode)
+	}
+	if _, _, err := net.SplitHostPort(c.Proxy.Listen); err != nil {
+		return fmt.Errorf("invalid proxy.listen %q: %w", c.Proxy.Listen, err)
+	}
+	if !slices.Contains([]string{"yaml", "json"}, c.Storage.Format) {
+		return fmt.Errorf("invalid storage.format %q", c.Storage.Format)
+	}
+	if c.Storage.Dir == "" {
+		return errors.New("storage.dir must not be empty")
+	}
+	if c.Synthesis.Enabled && !slices.Contains([]string{"gemini", "claude", "openai"}, c.Synthesis.Provider) {
+		return fmt.Errorf("invalid synthesis.provider %q", c.Synthesis.Provider)
+	}
+	return nil
+}
