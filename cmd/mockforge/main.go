@@ -11,6 +11,7 @@ import (
 	"github.com/Rahul-8283/mockforge/app"
 	"github.com/Rahul-8283/mockforge/ca"
 	"github.com/Rahul-8283/mockforge/config"
+	"github.com/Rahul-8283/mockforge/doctor"
 	"github.com/spf13/cobra"
 )
 
@@ -215,15 +216,32 @@ func newDoctorCmd(opts *rootOptions) *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "doctor",
-		Short: "Verify Root CA, proxy bundle, port binding, and runtime diagnostics",
+		Use:          "doctor",
+		Short:        "Verify Root CA, proxy bundle, port binding, and runtime diagnostics",
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, _, err := loadAndOverrideConfig(cmd, opts); err != nil {
-				return err
+			rep := doctor.Run(doctor.Options{
+				ConfigPath:     opts.cfgPath,
+				ExplicitConfig: cmd.Flags().Changed("config"),
+				ConfigDir:      configDir,
+				ModeOverride:   opts.mode,
+				PortOverride:   opts.port,
+			})
+
+			if jsonOutput {
+				if err := doctor.FormatJSON(cmd.OutOrStdout(), rep); err != nil {
+					return err
+				}
+			} else {
+				if err := doctor.FormatText(cmd.OutOrStdout(), rep); err != nil {
+					return err
+				}
 			}
-			_ = configDir
-			_ = jsonOutput
-			return errors.New(`"doctor" diagnostics require doctor/ (scheduled for Section 3.7)`)
+
+			if !rep.Healthy {
+				return childExitError{code: 1}
+			}
+			return nil
 		},
 	}
 

@@ -100,3 +100,12 @@ func extractCertBlocks(pemData []byte) []*pem.Block {
 	}
 	return blocks
 }
+
+// BundleCertCount returns the number of X.509 CERTIFICATE blocks in bundlePath.
+func BundleCertCount(bundlePath string) (int, error) {
+	raw, err := os.ReadFile(bundlePath)
+	if err != nil {
+		return 0, err
+	}
+	return len(extractCertBlocks(raw)), nil
+}
