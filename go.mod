@@ -3,7 +3,9 @@ module github.com/Rahul-8283/mockforge
 go 1.27.4
 
 require (
+	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/sync v0.25.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
