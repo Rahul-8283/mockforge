@@ -8,8 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/Rahul-8283/mockforge/ca"
@@ -132,24 +130,4 @@ func closeListenerServer(srv *proxy.Server) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	return srv.Shutdown(ctx)
-}
-
-func newConsoleSink(w io.Writer, logLevel string) proxy.EventSink {
-	var mu sync.Mutex
-	verbose := strings.EqualFold(logLevel, "debug")
-
-	return proxy.EventSinkFunc(func(ev proxy.TrafficEvent) {
-		if !verbose && ev.Disposition == proxy.DispositionPassthrough {
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if ev.ErrorSummary != "" {
-			_, _ = fmt.Fprintf(w, "[mockforge] %s %s %s %s status=%d latency=%dms err=%s\n",
-				ev.Disposition, ev.Protocol, ev.Method, ev.Host+ev.Path, ev.Status, ev.LatencyMS, ev.ErrorSummary)
-			return
-		}
-		_, _ = fmt.Fprintf(w, "[mockforge] %s %s %s %s status=%d latency=%dms\n",
-			ev.Disposition, ev.Protocol, ev.Method, ev.Host+ev.Path, ev.Status, ev.LatencyMS)
-	})
 }
