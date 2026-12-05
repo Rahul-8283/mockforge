@@ -1,0 +1,32 @@
+# Compiled binaries & release artifacts
+/bin/
+/dist/
+mockforge
+mockforge.exe
+*.test
+*.out
+coverage.txt
+
+# Environment secrets & local overrides (NEVER commit)
+.env
+.env.local
+.env.*.local
+mockforge.local.yaml
+
+# Private key material & local CA artifacts
+*.key
+*.pem
+*.crt
+
+# Local MockForge SQLite index & runtime temp files (cassettes & schemas stay tracked)
+.mockforge/index.db
+.mockforge/index.db-shm
+.mockforge/index.db-wal
+.mockforge/tmp/
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
