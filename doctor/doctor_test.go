@@ -174,6 +174,43 @@ func TestDoctorDetectsFailuresAndWarnings(t *testing.T) {
 	if c := findCheck(t, portRep, "DOC-05"); c.Status != StatusFail || !strings.Contains(c.Remediation, "--port") {
 		t.Errorf("expected DOC-05 FAIL suggesting --port, got %+v", c)
 	}
+
+	// Verify stale bundle triggers DOC-03 FAIL even when CA is valid.
+	staleDir := t.TempDir()
+	staleRes, err := ca.EnsureRootCA(ca.EnsureOptions{
+		ConfigDir:      staleDir,
+		SystemRootsPEM: fixtureRootsPEM(t, 12),
+	})
+	if err != nil {
+		t.Fatalf("EnsureRootCA(staleDir) failed: %v", err)
+	}
+	if err := os.WriteFile(staleRes.CA.BundlePath, fixtureRootsPEM(t, 12), 0o644); err != nil {
+		t.Fatalf("write stale bundle: %v", err)
+	}
+	staleRep := Run(Options{
+		ConfigPath: filepath.Join(t.TempDir(), "missing.yaml"),
+		ConfigDir:  staleDir,
+		LookupEnv:  func(string) (string, bool) { return "", false },
+		GOOS:       "windows",
+	})
+	if c := findCheck(t, staleRep, "DOC-03"); c.Status != StatusFail {
+		t.Errorf("expected DOC-03 FAIL on stale bundle, got %s", c.Status)
+	}
+	if c := findCheck(t, staleRep, "DOC-04"); c.Status != StatusWarn {
+		t.Errorf("expected DOC-04 WARN on missing implicit config, got %s", c.Status)
+	}
+
+	// Verify expired CA triggers DOC-01 FAIL.
+	expiredRep := Run(Options{
+		ConfigPath: filepath.Join(t.TempDir(), "missing.yaml"),
+		ConfigDir:  staleDir,
+		LookupEnv:  func(string) (string, bool) { return "", false },
+		GOOS:       "windows",
+		Now:        func() time.Time { return staleRes.CA.Cert.NotAfter.Add(24 * time.Hour) },
+	})
+	if c := findCheck(t, expiredRep, "DOC-01"); c.Status != StatusFail {
+		t.Errorf("expected DOC-01 FAIL on expired CA, got %s", c.Status)
+	}
 }
 
 func TestFormatTextAndJSON(t *testing.T) {

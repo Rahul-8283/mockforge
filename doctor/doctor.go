@@ -116,6 +116,15 @@ func checkRootCA(configDir string, now time.Time) (*ca.RootCA, CheckResult) {
 	}
 
 	remaining := root.Cert.NotAfter.Sub(now.UTC())
+	if remaining <= 0 {
+		return root, CheckResult{
+			ID:          "DOC-01",
+			Target:      "Root CA Files",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("Root CA at %s expired on %s", root.CertPath, root.Cert.NotAfter.Format(time.RFC3339)),
+			Remediation: "Run `mockforge init --force` to regenerate the expired Root CA.",
+		}
+	}
 	if remaining <= caExpiryWarnWindow {
 		return root, CheckResult{
 			ID:          "DOC-01",

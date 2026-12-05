@@ -1,6 +1,9 @@
 package proxy
 
-import "testing"
+import (
+	"net/http"
+	"testing"
+)
 
 func TestAllowlistMatching(t *testing.T) {
 	al := NewAllowlist([]string{"api.openai.com", "*.razorpay.com"})
@@ -45,5 +48,35 @@ func TestSplitAuthority(t *testing.T) {
 
 	if _, _, err := SplitAuthority("", ""); err == nil {
 		t.Fatal("expected error for empty authority")
+	}
+}
+
+func TestCopyHeadersWithoutHopByHop(t *testing.T) {
+	src := http.Header{
+		"Authorization":       []string{"Bearer secret"},
+		"X-Custom-Header":     []string{"value1", "value2"},
+		"Proxy-Connection":    []string{"keep-alive"},
+		"Proxy-Authorization": []string{"Basic abc"},
+		"Connection":          []string{"keep-alive, X-Hop-Token"},
+		"X-Hop-Token":         []string{"drop-me"},
+		"Keep-Alive":          []string{"timeout=5"},
+		"Te":                  []string{"trailers"},
+		"Trailers":            []string{"X-Checksum"},
+		"Upgrade":             []string{"websocket"},
+	}
+
+	dst := make(http.Header)
+	copyHeadersWithoutHopByHop(dst, src)
+
+	for _, drop := range []string{"Proxy-Connection", "Proxy-Authorization", "Connection", "X-Hop-Token", "Keep-Alive", "Te", "Trailers", "Upgrade"} {
+		if dst.Get(drop) != "" {
+			t.Errorf("expected hop-by-hop header %q to be stripped, got %q", drop, dst.Get(drop))
+		}
+	}
+	if dst.Get("Authorization") != "Bearer secret" {
+		t.Errorf("expected Authorization preserved, got %q", dst.Get("Authorization"))
+	}
+	if vals := dst.Values("X-Custom-Header"); len(vals) != 2 || vals[0] != "value1" || vals[1] != "value2" {
+		t.Errorf("expected X-Custom-Header multi-values preserved, got %v", vals)
 	}
 }

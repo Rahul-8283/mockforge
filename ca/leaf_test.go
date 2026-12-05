@@ -99,7 +99,23 @@ func TestLeafMinterProfileSANAndVerify(t *testing.T) {
 		DNSName:   "127.0.0.1",
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}); err != nil {
-		t.Fatalf("IP leaf failed verification against Root CA: %v", err)
+		t.Fatalf("IPv4 leaf failed verification against Root CA: %v", err)
+	}
+
+	// Empty SNI falling back to IPv6 literal.
+	ipv6Cert, err := minter.GetCertificate(&tls.ClientHelloInfo{ServerName: ""}, "[::1]:8443")
+	if err != nil {
+		t.Fatalf("GetCertificate(IPv6 fallback) failed: %v", err)
+	}
+	if len(ipv6Cert.Leaf.IPAddresses) != 1 || !ipv6Cert.Leaf.IPAddresses[0].Equal(net.ParseIP("::1")) {
+		t.Errorf("expected IPv6 SAN ::1, got %v", ipv6Cert.Leaf.IPAddresses)
+	}
+	if _, err := ipv6Cert.Leaf.Verify(x509.VerifyOptions{
+		Roots:     pool,
+		DNSName:   "::1",
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}); err != nil {
+		t.Fatalf("IPv6 leaf failed verification against Root CA: %v", err)
 	}
 }
 
