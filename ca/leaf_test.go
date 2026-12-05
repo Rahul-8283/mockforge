@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -259,5 +260,52 @@ func TestLeafMinterSharedKeyMode(t *testing.T) {
 	k2 := c2.PrivateKey.(*ecdsa.PrivateKey)
 	if !k1.Equal(k2) {
 		t.Fatal("expected shared leaf private key when SharedLeafKey=true")
+	}
+}
+
+func BenchmarkWarmLeafCacheHit(b *testing.B) {
+	rootRes, err := EnsureRootCA(EnsureOptions{
+		ConfigDir:      b.TempDir(),
+		SystemRootsPEM: []byte{},
+	})
+	if err != nil {
+		b.Fatalf("EnsureRootCA failed: %v", err)
+	}
+	minter, err := NewLeafMinter(rootRes.CA, LeafMinterOptions{})
+	if err != nil {
+		b.Fatalf("NewLeafMinter failed: %v", err)
+	}
+	hello := &tls.ClientHelloInfo{ServerName: "warm.api.openai.com"}
+	if _, err := minter.GetCertificate(hello, ""); err != nil {
+		b.Fatalf("warm-up mint failed: %v", err)
+	}
+
+	for b.Loop() {
+		if _, err := minter.GetCertificate(hello, ""); err != nil {
+			b.Fatalf("GetCertificate failed: %v", err)
+		}
+	}
+}
+
+func BenchmarkColdLeafMint(b *testing.B) {
+	rootRes, err := EnsureRootCA(EnsureOptions{
+		ConfigDir:      b.TempDir(),
+		SystemRootsPEM: []byte{},
+	})
+	if err != nil {
+		b.Fatalf("EnsureRootCA failed: %v", err)
+	}
+	minter, err := NewLeafMinter(rootRes.CA, LeafMinterOptions{CacheCapacity: 64})
+	if err != nil {
+		b.Fatalf("NewLeafMinter failed: %v", err)
+	}
+
+	i := 0
+	for b.Loop() {
+		hello := &tls.ClientHelloInfo{ServerName: fmt.Sprintf("cold-%d.api.openai.com", i)}
+		i++
+		if _, err := minter.GetCertificate(hello, ""); err != nil {
+			b.Fatalf("GetCertificate failed: %v", err)
+		}
 	}
 }

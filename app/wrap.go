@@ -19,17 +19,17 @@ const defaultShutdownTimeout = 5 * time.Second
 
 // WrapOptions configures a wrapped proxy + child subprocess session.
 type WrapOptions struct {
-	Config            config.Config
-	ConfigDir         string
-	ChildArgs         []string
-	NoTUI             bool
-	LogLevel          string
-	BaseEnv           []string
-	WorkDir           string
-	Stdin             io.Reader
-	Stdout            io.Writer
-	Stderr            io.Writer
-	LogWriter         io.Writer
+	Config              config.Config
+	ConfigDir           string
+	ChildArgs           []string
+	NoTUI               bool
+	LogLevel            string
+	BaseEnv             []string
+	WorkDir             string
+	Stdin               io.Reader
+	Stdout              io.Writer
+	Stderr              io.Writer
+	LogWriter           io.Writer
 	UpstreamTLSConfig   *tls.Config // Optional override for testing.
 	SystemRootsPEM      []byte      // Optional override for testing.
 	SkipLoopbackNoProxy bool        // Optional override for loopback E2E smoke tests.
