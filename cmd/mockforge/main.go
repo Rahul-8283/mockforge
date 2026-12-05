@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
+	"syscall"
 
+	"github.com/Rahul-8283/mockforge/app"
 	"github.com/Rahul-8283/mockforge/ca"
 	"github.com/Rahul-8283/mockforge/config"
 	"github.com/spf13/cobra"
@@ -36,8 +39,20 @@ func (o *rootOptions) effectiveLogLevel() (string, error) {
 	return level, nil
 }
 
+type childExitError struct {
+	code int
+}
+
+func (e childExitError) Error() string {
+	return fmt.Sprintf("child process exited with status %d", e.code)
+}
+
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
+		var childErr childExitError
+		if errors.As(err, &childErr) {
+			os.Exit(childErr.code)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -134,11 +149,16 @@ func newInitCmd(opts *rootOptions) *cobra.Command {
 }
 
 func newWrapCmd(opts *rootOptions) *cobra.Command {
-	var noTUI bool
+	var (
+		noTUI     bool
+		configDir string
+	)
 
 	cmd := &cobra.Command{
-		Use:   "wrap [flags] -- <command> [args...]",
-		Short: "Launch a dev command with scoped TLS proxy & CA environment",
+		Use:           "wrap [flags] -- <command> [args...]",
+		Short:         "Launch a dev command with scoped TLS proxy & CA environment",
+		SilenceUsage:  true,
+		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			childArgs, err := extractWrapCommand(cmd, args)
 			if err != nil {
@@ -152,13 +172,39 @@ func newWrapCmd(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_ = noTUI
-			return fmt.Errorf(`"wrap" runtime for %v (listen=%s, mode=%s, log_level=%s) requires ca/, proxy/, and app/ (Sections 3.2-3.6)`,
-				childArgs, cfg.Proxy.Listen, cfg.Mode, level)
+
+			sigCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			code, runErr := app.RunWrap(sigCtx, app.WrapOptions{
+				Config:    cfg,
+				ConfigDir: configDir,
+				ChildArgs: childArgs,
+				NoTUI:     noTUI,
+				LogLevel:  level,
+				Stdin:     cmd.InOrStdin(),
+				Stdout:    cmd.OutOrStdout(),
+				Stderr:    cmd.ErrOrStderr(),
+				LogWriter: cmd.ErrOrStderr(),
+			})
+			if runErr != nil {
+				if code != 0 {
+					var exitErr interface{ ExitCode() int }
+					if errors.As(runErr, &exitErr) {
+						return childExitError{code: code}
+					}
+				}
+				return runErr
+			}
+			if code != 0 {
+				return childExitError{code: code}
+			}
+			return nil
 		},
 	}
 
 	cmd.Flags().BoolVar(&noTUI, "no-tui", false, "disable interactive TUI and emit concise console logs")
+	cmd.Flags().StringVar(&configDir, "config-dir", "", "override directory for Root CA and merged CA bundle")
 	return cmd
 }
 
