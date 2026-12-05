@@ -41,8 +41,9 @@ type Options struct {
 	ListenAddr        string
 	Allowlist         []string
 	CertManager       *ca.LeafMinter
-	UpstreamTLSConfig *tls.Config
-	EventSink         EventSink
+	UpstreamTLSConfig   *tls.Config
+	UpstreamDialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	EventSink           EventSink
 	Interceptor       func(next http.Handler) http.Handler
 	DialTimeout       time.Duration
 	HandshakeTimeout  time.Duration
@@ -106,11 +107,16 @@ func NewServer(opts Options) (*Server, error) {
 		tlsCfg = opts.UpstreamTLSConfig.Clone()
 	}
 
-	transport := &http.Transport{
-		DialContext: (&net.Dialer{
+	dialFn := opts.UpstreamDialContext
+	if dialFn == nil {
+		dialFn = (&net.Dialer{
 			Timeout:   dialTimeout,
 			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		}).DialContext
+	}
+
+	transport := &http.Transport{
+		DialContext:           dialFn,
 		TLSClientConfig:       tlsCfg,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
