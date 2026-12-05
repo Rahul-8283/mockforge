@@ -30,8 +30,9 @@ type WrapOptions struct {
 	Stdout            io.Writer
 	Stderr            io.Writer
 	LogWriter         io.Writer
-	UpstreamTLSConfig *tls.Config // Optional override for testing.
-	SystemRootsPEM    []byte      // Optional override for testing.
+	UpstreamTLSConfig   *tls.Config // Optional override for testing.
+	SystemRootsPEM      []byte      // Optional override for testing.
+	SkipLoopbackNoProxy bool        // Optional override for loopback E2E smoke tests.
 }
 
 // RunWrap orchestrates config/CA validation, proxy binding, scoped child execution,
@@ -83,7 +84,9 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 	if baseEnv == nil {
 		baseEnv = os.Environ()
 	}
-	childEnv, err := ca.WrappedEnv(baseEnv, root, boundAddr.String())
+	childEnv, err := ca.WrappedEnvWithOptions(baseEnv, root, boundAddr.String(), ca.WrapEnvOptions{
+		SkipLoopbackNoProxy: opts.SkipLoopbackNoProxy,
+	})
 	if err != nil {
 		_ = closeListenerServer(srv)
 		return 1, fmt.Errorf("build wrapped environment: %w", err)

@@ -38,16 +38,16 @@ var hopByHopHeaders = map[string]struct{}{
 
 // Options configures the MITM proxy server.
 type Options struct {
-	ListenAddr        string
-	Allowlist         []string
-	CertManager       *ca.LeafMinter
+	ListenAddr          string
+	Allowlist           []string
+	CertManager         *ca.LeafMinter
 	UpstreamTLSConfig   *tls.Config
 	UpstreamDialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 	EventSink           EventSink
-	Interceptor       func(next http.Handler) http.Handler
-	DialTimeout       time.Duration
-	HandshakeTimeout  time.Duration
-	ReadHeaderTimeout time.Duration
+	Interceptor         func(next http.Handler) http.Handler
+	DialTimeout         time.Duration
+	HandshakeTimeout    time.Duration
+	ReadHeaderTimeout   time.Duration
 }
 
 // Server implements an explicit HTTP/HTTPS CONNECT proxy with allowlist-based
@@ -251,14 +251,14 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		s.handlePassthrough(w, r, host, port)
 		return
 	}
-	s.handleMITM(w, r, host)
+	s.handleMITM(w, host)
 }
 
 func (s *Server) handlePassthrough(w http.ResponseWriter, r *http.Request, host, port string) {
 	start := time.Now()
 	target := net.JoinHostPort(host, port)
 
-	upConn, err := net.DialTimeout("tcp", target, s.dialTimeout)
+	upConn, err := (&net.Dialer{Timeout: s.dialTimeout}).DialContext(r.Context(), "tcp", target)
 	if err != nil {
 		http.Error(w, "upstream dial failed", http.StatusBadGateway)
 		s.emit(TrafficEvent{
@@ -348,7 +348,7 @@ func closeWrite(c net.Conn) {
 	}
 }
 
-func (s *Server) handleMITM(w http.ResponseWriter, r *http.Request, host string) {
+func (s *Server) handleMITM(w http.ResponseWriter, host string) {
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "hijacking not supported", http.StatusInternalServerError)
@@ -409,16 +409,18 @@ func (s *Server) handleMITM(w http.ResponseWriter, r *http.Request, host string)
 		}
 
 		ln := newSingleConnListener(tlsConn)
-		stopLn := context.AfterFunc(s.serverContext(), func() {
-			_ = ln.Close()
-		})
 		h1Srv := &http.Server{
 			Handler:           s.mitmHandler,
 			ReadHeaderTimeout: s.readHeaderTimeout,
 			BaseContext:       func(net.Listener) context.Context { return s.serverContext() },
 		}
+		stopH1 := context.AfterFunc(s.serverContext(), func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = h1Srv.Shutdown(shutCtx)
+		})
 		_ = h1Srv.Serve(ln)
-		stopLn()
+		stopH1()
 		_ = ln.Close()
 		_ = tlsConn.Close()
 	}()

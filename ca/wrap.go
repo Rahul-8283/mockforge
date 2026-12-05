@@ -7,9 +7,19 @@ import (
 	"strings"
 )
 
+// WrapEnvOptions configures optional behavior for WrappedEnv.
+type WrapEnvOptions struct {
+	SkipLoopbackNoProxy bool
+}
+
 // WrappedEnv returns a copy of baseEnv with scoped proxy and CA trust environment
 // variables injected for a child process. It never exposes ca.key.
 func WrappedEnv(baseEnv []string, root *RootCA, proxyAddr string) ([]string, error) {
+	return WrappedEnvWithOptions(baseEnv, root, proxyAddr, WrapEnvOptions{})
+}
+
+// WrappedEnvWithOptions builds the scoped child environment with optional overrides.
+func WrappedEnvWithOptions(baseEnv []string, root *RootCA, proxyAddr string, opts WrapEnvOptions) ([]string, error) {
 	if root == nil || root.CertPath == "" || root.BundlePath == "" {
 		return nil, errors.New("valid RootCA with CertPath and BundlePath is required")
 	}
@@ -45,13 +55,15 @@ func WrappedEnv(baseEnv []string, root *RootCA, proxyAddr string) ([]string, err
 	set("HTTPS_PROXY", proxyURL)
 	set("https_proxy", proxyURL)
 
-	existingNoProxy, _ := get("NO_PROXY")
-	if existingNoProxy == "" {
-		existingNoProxy, _ = get("no_proxy")
+	if !opts.SkipLoopbackNoProxy {
+		existingNoProxy, _ := get("NO_PROXY")
+		if existingNoProxy == "" {
+			existingNoProxy, _ = get("no_proxy")
+		}
+		mergedNoProxy := mergeNoProxy(existingNoProxy, "localhost", "127.0.0.1", "::1")
+		set("NO_PROXY", mergedNoProxy)
+		set("no_proxy", mergedNoProxy)
 	}
-	mergedNoProxy := mergeNoProxy(existingNoProxy, "localhost", "127.0.0.1", "::1")
-	set("NO_PROXY", mergedNoProxy)
-	set("no_proxy", mergedNoProxy)
 
 	set("NODE_EXTRA_CA_CERTS", root.CertPath)
 	if _, alreadySet := get("NODE_USE_ENV_PROXY"); !alreadySet {
