@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/Rahul-8283/mockforge/ca"
 	"github.com/Rahul-8283/mockforge/config"
 	"github.com/spf13/cobra"
 )
@@ -91,6 +92,29 @@ func newInitCmd(opts *rootOptions) *cobra.Command {
 		Use:   "init",
 		Short: "Generate local ECDSA P-256 Root CA and starter config",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := ca.EnsureRootCA(ca.EnsureOptions{
+				ConfigDir: configDir,
+				Force:     force,
+			})
+			if err != nil {
+				return err
+			}
+
+			switch {
+			case res.Created:
+				fmt.Fprintf(cmd.OutOrStdout(), "Created Root CA at %s (SHA-256: %s)\n", res.CA.CertPath, res.CA.FingerprintSHA256)
+			case res.Regenerated:
+				fmt.Fprintf(cmd.OutOrStdout(), "Regenerated Root CA at %s (SHA-256: %s)\n", res.CA.CertPath, res.CA.FingerprintSHA256)
+			default:
+				fmt.Fprintf(cmd.OutOrStdout(), "Root CA already exists at %s (SHA-256: %s)\n", res.CA.CertPath, res.CA.FingerprintSHA256)
+			}
+
+			if res.BundleRefreshed {
+				fmt.Fprintf(cmd.OutOrStdout(), "Generated merged CA bundle at %s (%d system roots)\n", res.CA.BundlePath, res.SystemRootCount)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Merged CA bundle up to date at %s (%d system roots)\n", res.CA.BundlePath, res.SystemRootCount)
+			}
+
 			created, err := config.WriteStarterIfAbsent(opts.cfgPath)
 			if err != nil {
 				return err
@@ -100,9 +124,7 @@ func newInitCmd(opts *rootOptions) *cobra.Command {
 			} else {
 				fmt.Fprintf(cmd.OutOrStdout(), "Config %s already exists; leaving untouched\n", opts.cfgPath)
 			}
-			_ = force
-			_ = configDir
-			return errors.New(`"init" CA generation and bundle creation require ca/ (scheduled for Section 3.2)`)
+			return nil
 		},
 	}
 
