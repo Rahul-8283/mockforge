@@ -319,3 +319,114 @@ func TestUntrustedUpstreamReturns502(t *testing.T) {
 		t.Fatalf("expected 502 Bad Gateway for untrusted upstream cert, got %d", resp.StatusCode)
 	}
 }
+
+func TestFailureMatrixMalformedConnectClientCertRejectAndPassthrough502(t *testing.T) {
+	_, minter := setupTestCA(t)
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+	upURL, _ := url.Parse(upstream.URL)
+	upHost, _, _ := net.SplitHostPort(upURL.Host)
+
+	var mu sync.Mutex
+	var events []TrafficEvent
+	proxyURL, stopProxy := startTestProxy(t, Options{
+		Allowlist:   []string{upHost},
+		CertManager: minter,
+		EventSink: EventSinkFunc(func(ev TrafficEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		}),
+	})
+	defer stopProxy()
+
+	// 1. Malformed CONNECT authority -> 400 Bad Request and clean close.
+	conn, err := net.DialTimeout("tcp", proxyURL.Host, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	_, _ = io.WriteString(conn, "CONNECT missingport HTTP/1.1\r\nHost: missingport\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	_ = conn.Close()
+	if err != nil {
+		t.Fatalf("read malformed CONNECT response: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for malformed CONNECT, got %d", resp.StatusCode)
+	}
+
+	// 2. Allowlisted client rejects MockForge leaf cert -> logs TLS handshake error and closes cleanly.
+	untrustingClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy:           http.ProxyURL(proxyURL),
+			TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}, // empty pool
+		},
+	}
+	if _, err := untrustingClient.Get(upstream.URL); err == nil {
+		t.Fatal("expected TLS verification error when client does not trust MockForge Root CA")
+	}
+
+	// 3. Passthrough dial refused -> 502 Bad Gateway before 200 tunnel header.
+	ptProxyURL, stopPT := startTestProxy(t, Options{
+		Allowlist:   nil,
+		CertManager: minter,
+		EventSink: EventSinkFunc(func(ev TrafficEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		}),
+	})
+	defer stopPT()
+
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen temp: %v", err)
+	}
+	closedAddr := closedLn.Addr().String()
+	_ = closedLn.Close()
+
+	ptConn, err := net.DialTimeout("tcp", ptProxyURL.Host, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial passthrough proxy: %v", err)
+	}
+	_, _ = io.WriteString(ptConn, "CONNECT "+closedAddr+" HTTP/1.1\r\nHost: "+closedAddr+"\r\n\r\n")
+	ptResp, err := http.ReadResponse(bufio.NewReader(ptConn), &http.Request{Method: http.MethodConnect})
+	_ = ptConn.Close()
+	if err != nil {
+		t.Fatalf("read passthrough 502 response: %v", err)
+	}
+	ptResp.Body.Close()
+	if ptResp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 Bad Gateway on refused passthrough dial, got %d", ptResp.StatusCode)
+	}
+
+	// Give async handshake goroutine a moment to emit ERROR event.
+	deadline := time.Now().Add(2 * time.Second)
+	var sawTLSHint, saw400, saw502 bool
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		for _, ev := range events {
+			if ev.Status == http.StatusBadRequest && ev.Disposition == DispositionError {
+				saw400 = true
+			}
+			if ev.Status == http.StatusBadGateway && ev.Disposition == DispositionError {
+				saw502 = true
+			}
+			if ev.Protocol == "TLS" && strings.Contains(ev.ErrorSummary, "mockforge wrap") {
+				sawTLSHint = true
+			}
+		}
+		mu.Unlock()
+		if saw400 && saw502 && sawTLSHint {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !saw400 || !saw502 || !sawTLSHint {
+		t.Fatalf("missing expected failure events: saw400=%v saw502=%v sawTLSHint=%v", saw400, saw502, sawTLSHint)
+	}
+}

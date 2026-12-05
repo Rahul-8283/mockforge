@@ -388,7 +388,7 @@ func (s *Server) handleMITM(w http.ResponseWriter, r *http.Request, host string)
 				Host:         host,
 				Method:       http.MethodConnect,
 				Disposition:  DispositionError,
-				ErrorSummary: err.Error(),
+				ErrorSummary: fmt.Sprintf("TLS handshake failed (ensure client uses mockforge wrap CA env vars): %v", err),
 			})
 			return
 		}
@@ -496,6 +496,17 @@ func (s *Server) forwardRawHTTP(w http.ResponseWriter, r *http.Request, okDispos
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				s.emit(TrafficEvent{
+					Timestamp:    time.Now().UTC(),
+					Protocol:     r.Proto,
+					Host:         outURL.Host,
+					Method:       r.Method,
+					Path:         outURL.Path,
+					Status:       resp.StatusCode,
+					LatencyMS:    time.Since(start).Milliseconds(),
+					Disposition:  okDisposition,
+					ErrorSummary: "client disconnected mid-stream",
+				})
 				return
 			}
 			if canFlush {
@@ -507,15 +518,20 @@ func (s *Server) forwardRawHTTP(w http.ResponseWriter, r *http.Request, okDispos
 		}
 	}
 
+	errSummary := ""
+	if r.Context().Err() != nil {
+		errSummary = "client cancelled stream"
+	}
 	s.emit(TrafficEvent{
-		Timestamp:   time.Now().UTC(),
-		Protocol:    r.Proto,
-		Host:        outURL.Host,
-		Method:      r.Method,
-		Path:        outURL.Path,
-		Status:      resp.StatusCode,
-		LatencyMS:   time.Since(start).Milliseconds(),
-		Disposition: okDisposition,
+		Timestamp:    time.Now().UTC(),
+		Protocol:     r.Proto,
+		Host:         outURL.Host,
+		Method:       r.Method,
+		Path:         outURL.Path,
+		Status:       resp.StatusCode,
+		LatencyMS:    time.Since(start).Milliseconds(),
+		Disposition:  okDisposition,
+		ErrorSummary: errSummary,
 	})
 }
 
