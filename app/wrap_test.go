@@ -97,6 +97,7 @@ func TestRunWrapEndToEndMITMAndExitCodeParity(t *testing.T) {
 	cfg := config.Default()
 	cfg.Proxy.Listen = "127.0.0.1:0"
 	cfg.Proxy.Allowlist = []string{upHost}
+	cfg.Storage.Dir = t.TempDir()
 
 	var stdout, logs bytes.Buffer
 	// Verify wrapped child receives HTTPS_PROXY and scoped CA env vars and exits 7.
@@ -144,6 +145,7 @@ func TestRunWrapShutdownOnSignalCancel(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Proxy.Listen = "127.0.0.1:0"
+	cfg.Storage.Dir = t.TempDir()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
@@ -171,6 +173,7 @@ func TestRunProxyLifecycleAndPortConflict(t *testing.T) {
 	cfg := config.Default()
 	cfg.Mode = config.ModeRecord
 	cfg.Proxy.Listen = "127.0.0.1:0"
+	cfg.Storage.Dir = t.TempDir()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -202,6 +205,7 @@ func TestRunProxyLifecycleAndPortConflict(t *testing.T) {
 	conflictCfg := config.Default()
 	conflictCfg.Mode = config.ModeReplay
 	conflictCfg.Proxy.Listen = boundAddr
+	conflictCfg.Storage.Dir = t.TempDir()
 	if err := RunProxy(context.Background(), ProxyOptions{
 		Config:    conflictCfg,
 		ConfigDir: caDir,

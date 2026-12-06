@@ -74,11 +74,17 @@ func shouldLogEvent(level string, disp proxy.Disposition) bool {
 	case "debug":
 		return true
 	case "info":
-		return disp == proxy.DispositionForwarded || disp == proxy.DispositionError
+		return disp == proxy.DispositionForwarded ||
+			disp == proxy.DispositionRecorded ||
+			disp == proxy.DispositionReplayed ||
+			disp == proxy.DispositionError
 	case "warn", "error":
 		return disp == proxy.DispositionError
 	default:
-		return disp == proxy.DispositionForwarded || disp == proxy.DispositionError
+		return disp == proxy.DispositionForwarded ||
+			disp == proxy.DispositionRecorded ||
+			disp == proxy.DispositionReplayed ||
+			disp == proxy.DispositionError
 	}
 }
 

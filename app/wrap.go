@@ -12,7 +12,10 @@ import (
 
 	"github.com/Rahul-8283/mockforge/ca"
 	"github.com/Rahul-8283/mockforge/config"
+	"github.com/Rahul-8283/mockforge/matcher"
 	"github.com/Rahul-8283/mockforge/proxy"
+	"github.com/Rahul-8283/mockforge/redact"
+	"github.com/Rahul-8283/mockforge/store"
 )
 
 const defaultShutdownTimeout = 5 * time.Second
@@ -57,9 +60,11 @@ func RunProxy(ctx context.Context, opts ProxyOptions) error {
 	}
 
 	logOut := resolveLogWriter(opts.LogWriter, nil)
-	srv, boundAddr, _, err := prepareProxy(
+	srv, st, boundAddr, _, err := prepareProxy(
 		opts.Config,
 		opts.ConfigDir,
+		opts.FastStream,
+		opts.Strict,
 		opts.SystemRootsPEM,
 		opts.UpstreamTLSConfig,
 		opts.LogLevel,
@@ -83,10 +88,14 @@ func RunProxy(ctx context.Context, opts ProxyOptions) error {
 
 	shutErr := shutdownProxy(srv)
 	serveErr := <-serveErrCh
+	closeErr := st.Close()
 	if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
 		return serveErr
 	}
-	return shutErr
+	if shutErr != nil {
+		return shutErr
+	}
+	return closeErr
 }
 
 // RunWrap orchestrates config/CA validation, proxy binding, scoped child execution,
@@ -97,9 +106,11 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 	}
 
 	logOut := resolveLogWriter(opts.LogWriter, opts.Stderr)
-	srv, boundAddr, root, err := prepareProxy(
+	srv, st, boundAddr, root, err := prepareProxy(
 		opts.Config,
 		opts.ConfigDir,
+		opts.FastStream,
+		false,
 		opts.SystemRootsPEM,
 		opts.UpstreamTLSConfig,
 		opts.LogLevel,
@@ -118,6 +129,7 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 	})
 	if err != nil {
 		_ = closeListenerServer(srv)
+		_ = st.Close()
 		return 1, fmt.Errorf("build wrapped environment: %w", err)
 	}
 
@@ -140,14 +152,19 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 
 	cancelServe()
 	shutErr := shutdownProxy(srv)
+	serveErr := <-serveErrCh
+	closeErr := st.Close()
 
-	if serveErr := <-serveErrCh; serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
+	if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
 		if childErr == nil {
 			childErr = serveErr
 		}
 	}
 	if shutErr != nil && childErr == nil {
 		childErr = shutErr
+	}
+	if closeErr != nil && childErr == nil {
+		childErr = closeErr
 	}
 
 	if childErr != nil && childCode == 0 {
@@ -169,41 +186,66 @@ func resolveLogWriter(primary, fallback io.Writer) io.Writer {
 func prepareProxy(
 	cfg config.Config,
 	configDir string,
+	fastStream bool,
+	strict bool,
 	systemRootsPEM []byte,
 	upstreamTLS *tls.Config,
 	logLevel string,
 	logOut io.Writer,
-) (*proxy.Server, net.Addr, *ca.RootCA, error) {
+) (*proxy.Server, *store.Store, net.Addr, *ca.RootCA, error) {
 	root, err := ca.LoadRootCA(configDir)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("Root CA not ready (%w); run `mockforge init` first", err)
+		return nil, nil, nil, nil, fmt.Errorf("Root CA not ready (%w); run `mockforge init` first", err)
 	}
 	if _, _, err := ca.EnsureBundle(root, systemRootsPEM); err != nil {
-		return nil, nil, nil, fmt.Errorf("refresh merged CA bundle: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("refresh merged CA bundle: %w", err)
 	}
 
 	minter, err := ca.NewLeafMinter(root, ca.LeafMinterOptions{})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("initialize leaf cert minter: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("initialize leaf cert minter: %w", err)
+	}
+
+	st, err := store.Open(store.Options{
+		Dir:    cfg.Storage.Dir,
+		Format: cfg.Storage.Format,
+	})
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("initialize cassette store: %w", err)
 	}
 
 	sink := newConsoleSink(logOut, logLevel)
+	canon := matcher.NewFromConfig(cfg.Matching)
+	scrubber := redact.New()
+	interceptor := proxy.NewRecordReplayInterceptor(proxy.PipelineOptions{
+		Mode:          cfg.Mode,
+		FastStream:    fastStream,
+		Strict:        strict,
+		Canonicalizer: canon,
+		Scrubber:      scrubber,
+		Store:         st,
+		EventSink:     sink,
+	})
+
 	srv, err := proxy.NewServer(proxy.Options{
 		ListenAddr:        cfg.Proxy.Listen,
 		Allowlist:         cfg.Proxy.Allowlist,
 		CertManager:       minter,
 		UpstreamTLSConfig: upstreamTLS,
 		EventSink:         sink,
+		Interceptor:       interceptor,
 	})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create proxy server: %w", err)
+		_ = st.Close()
+		return nil, nil, nil, nil, fmt.Errorf("create proxy server: %w", err)
 	}
 
 	boundAddr, err := srv.Listen()
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("%w (try passing --port <free_port>)", err)
+		_ = st.Close()
+		return nil, nil, nil, nil, fmt.Errorf("%w (try passing --port <free_port>)", err)
 	}
-	return srv, boundAddr, root, nil
+	return srv, st, boundAddr, root, nil
 }
 
 func shutdownProxy(srv *proxy.Server) error {
