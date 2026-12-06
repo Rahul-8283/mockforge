@@ -127,9 +127,10 @@ func NewCanonicalizer(opts Options) *Canonicalizer {
 // NewFromConfig builds a Canonicalizer from config.MatchingConfig.
 func NewFromConfig(cfg config.MatchingConfig) *Canonicalizer {
 	return NewCanonicalizer(Options{
-		IgnoreHeaders:    cfg.IgnoreHeaders,
-		IgnoreJSONFields: cfg.IgnoreJSONFields,
-		RouteTemplates:   cfg.RouteTemplates,
+		IgnoreHeaders:     cfg.IgnoreHeaders,
+		IgnoreQueryParams: cfg.IgnoreQueryParams,
+		IgnoreJSONFields:  cfg.IgnoreJSONFields,
+		RouteTemplates:    cfg.RouteTemplates,
 	})
 }
 

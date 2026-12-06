@@ -368,6 +368,10 @@ func TestPipelineGzipRecordAndReplayMiss502(t *testing.T) {
 	if missResp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("expected 502 on replay miss, got %d", missResp.StatusCode)
 	}
+	if missResp.Header.Get("X-MockForge-Replay-Strict") != "true" || !strings.HasPrefix(string(missBody), "[strict] ") {
+		t.Errorf("expected strict replay header and [strict] prefix, header=%q body=%q",
+			missResp.Header.Get("X-MockForge-Replay-Strict"), string(missBody))
+	}
 	if !strings.Contains(string(missBody), `json.model: "gpt-4o" vs recorded "gpt-4o-mini"`) {
 		t.Fatalf("expected route mismatch diagnostic in 502 body, got:\n%s", string(missBody))
 	}

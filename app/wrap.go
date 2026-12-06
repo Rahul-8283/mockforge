@@ -207,8 +207,9 @@ func prepareProxy(
 	}
 
 	st, err := store.Open(store.Options{
-		Dir:    cfg.Storage.Dir,
-		Format: cfg.Storage.Format,
+		Dir:             cfg.Storage.Dir,
+		Format:          cfg.Storage.Format,
+		MaxCaptureBytes: cfg.Storage.MaxCaptureBytes,
 	})
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("initialize cassette store: %w", err)

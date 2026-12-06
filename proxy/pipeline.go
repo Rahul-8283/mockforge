@@ -95,7 +95,7 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 					return
 				}
 				if mode == config.ModeReplay {
-					serveReplayMiss(w, r, canon, cr, opts.Store, sink, start)
+					serveReplayMiss(w, r, canon, cr, opts.Store, sink, opts.Strict, start)
 					return
 				}
 			}
@@ -236,6 +236,7 @@ func serveReplayMiss(
 	cr matcher.CanonicalRequest,
 	st *store.Store,
 	sink EventSink,
+	strict bool,
 	start time.Time,
 ) {
 	diag, err := canon.DiagnoseMiss(r.Context(), cr, st)
@@ -244,6 +245,13 @@ func serveReplayMiss(
 		msg = "replay miss (diagnostic error: " + err.Error() + ")"
 	} else {
 		msg = diag.Format()
+	}
+
+	errSummary := "replay cache miss"
+	if strict {
+		w.Header().Set("X-MockForge-Replay-Strict", "true")
+		msg = "[strict] " + msg
+		errSummary = "strict replay cache miss"
 	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -259,7 +267,7 @@ func serveReplayMiss(
 		Status:       http.StatusBadGateway,
 		LatencyMS:    time.Since(start).Milliseconds(),
 		Disposition:  DispositionError,
-		ErrorSummary: "replay cache miss",
+		ErrorSummary: errSummary,
 	})
 }
 

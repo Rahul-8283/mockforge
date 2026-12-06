@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/Rahul-8283/mockforge/config"
 )
 
 func TestRouteMatcherPriorityAndParams(t *testing.T) {
@@ -218,5 +220,17 @@ func TestDiagnoseMissExplainsClosestRouteDifference(t *testing.T) {
 	}
 	if !strings.Contains(formatted, `query.stream: "true" vs recorded "false"`) {
 		t.Errorf("expected query diff in diagnostic, got:\n%s", formatted)
+	}
+}
+
+func TestNewFromConfigWiresIgnoreQueryParams(t *testing.T) {
+	cfg := config.Default()
+	cfg.Matching.IgnoreQueryParams = []string{"custom_ts"}
+	c := NewFromConfig(cfg.Matching)
+
+	r1, _ := http.NewRequest(http.MethodGet, "https://api.example.com/v1/items?custom_ts=111&limit=10", nil)
+	r2, _ := http.NewRequest(http.MethodGet, "https://api.example.com/v1/items?custom_ts=222&limit=10", nil)
+	if c.Canonicalize(r1, nil).Fingerprint != c.Canonicalize(r2, nil).Fingerprint {
+		t.Fatal("expected custom_ts query param from config.MatchingConfig to be ignored")
 	}
 }
