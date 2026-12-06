@@ -118,7 +118,7 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 				})
 				return
 			}
-			if cw.aborted || r.Context().Err() != nil || cw.status == 0 {
+			if cw.aborted || cw.status == 0 {
 				return
 			}
 
