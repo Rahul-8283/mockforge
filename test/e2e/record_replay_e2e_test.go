@@ -294,6 +294,9 @@ func TestE2E_PrePersistenceSecretScrubbingAudit(t *testing.T) {
 			}
 		}
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate index rows: %v", err)
+	}
 	if rowCount != 1 {
 		t.Fatalf("expected 1 row in index.db, got %d", rowCount)
 	}
