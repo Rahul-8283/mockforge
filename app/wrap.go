@@ -23,6 +23,7 @@ type WrapOptions struct {
 	ConfigDir           string
 	ChildArgs           []string
 	NoTUI               bool
+	FastStream          bool
 	LogLevel            string
 	BaseEnv             []string
 	WorkDir             string
@@ -35,6 +36,59 @@ type WrapOptions struct {
 	SkipLoopbackNoProxy bool        // Optional override for loopback E2E smoke tests.
 }
 
+// ProxyOptions configures a standalone proxy session (e.g., record or replay).
+type ProxyOptions struct {
+	Config            config.Config
+	ConfigDir         string
+	NoTUI             bool
+	FastStream        bool
+	Strict            bool
+	LogLevel          string
+	LogWriter         io.Writer
+	UpstreamTLSConfig *tls.Config // Optional override for testing.
+	SystemRootsPEM    []byte      // Optional override for testing.
+	OnListen          func(addr string)
+}
+
+// RunProxy starts a standalone MockForge proxy in the configured mode and serves until ctx is canceled.
+func RunProxy(ctx context.Context, opts ProxyOptions) error {
+	if err := opts.Config.Validate(); err != nil {
+		return err
+	}
+
+	logOut := resolveLogWriter(opts.LogWriter, nil)
+	srv, boundAddr, _, err := prepareProxy(
+		opts.Config,
+		opts.ConfigDir,
+		opts.SystemRootsPEM,
+		opts.UpstreamTLSConfig,
+		opts.LogLevel,
+		logOut,
+	)
+	if err != nil {
+		return err
+	}
+
+	if opts.OnListen != nil {
+		opts.OnListen(boundAddr.String())
+	}
+	fmt.Fprintf(logOut, "mockforge %s listening on %s\n", opts.Config.Mode, boundAddr.String())
+
+	serveErrCh := make(chan error, 1)
+	go func() {
+		serveErrCh <- srv.Serve(ctx)
+	}()
+
+	<-ctx.Done()
+
+	shutErr := shutdownProxy(srv)
+	serveErr := <-serveErrCh
+	if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
+		return serveErr
+	}
+	return shutErr
+}
+
 // RunWrap orchestrates config/CA validation, proxy binding, scoped child execution,
 // and bounded graceful shutdown, returning the child's exit code.
 func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
@@ -42,42 +96,17 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 		return 1, errors.New("wrap requires a child command")
 	}
 
-	root, err := ca.LoadRootCA(opts.ConfigDir)
+	logOut := resolveLogWriter(opts.LogWriter, opts.Stderr)
+	srv, boundAddr, root, err := prepareProxy(
+		opts.Config,
+		opts.ConfigDir,
+		opts.SystemRootsPEM,
+		opts.UpstreamTLSConfig,
+		opts.LogLevel,
+		logOut,
+	)
 	if err != nil {
-		return 1, fmt.Errorf("Root CA not ready (%w); run `mockforge init` first", err)
-	}
-	if _, _, err := ca.EnsureBundle(root, opts.SystemRootsPEM); err != nil {
-		return 1, fmt.Errorf("refresh merged CA bundle: %w", err)
-	}
-
-	minter, err := ca.NewLeafMinter(root, ca.LeafMinterOptions{})
-	if err != nil {
-		return 1, fmt.Errorf("initialize leaf cert minter: %w", err)
-	}
-
-	logOut := opts.LogWriter
-	if logOut == nil {
-		logOut = opts.Stderr
-	}
-	if logOut == nil {
-		logOut = io.Discard
-	}
-
-	sink := newConsoleSink(logOut, opts.LogLevel)
-	srv, err := proxy.NewServer(proxy.Options{
-		ListenAddr:        opts.Config.Proxy.Listen,
-		Allowlist:         opts.Config.Proxy.Allowlist,
-		CertManager:       minter,
-		UpstreamTLSConfig: opts.UpstreamTLSConfig,
-		EventSink:         sink,
-	})
-	if err != nil {
-		return 1, fmt.Errorf("create proxy server: %w", err)
-	}
-
-	boundAddr, err := srv.Listen()
-	if err != nil {
-		return 1, fmt.Errorf("%w (try passing --port <free_port>)", err)
+		return 1, err
 	}
 
 	baseEnv := opts.BaseEnv
@@ -110,9 +139,7 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 	})
 
 	cancelServe()
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
-	defer shutCancel()
-	shutErr := srv.Shutdown(shutCtx)
+	shutErr := shutdownProxy(srv)
 
 	if serveErr := <-serveErrCh; serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
 		if childErr == nil {
@@ -127,6 +154,62 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 		childCode = 1
 	}
 	return childCode, childErr
+}
+
+func resolveLogWriter(primary, fallback io.Writer) io.Writer {
+	if primary != nil {
+		return primary
+	}
+	if fallback != nil {
+		return fallback
+	}
+	return io.Discard
+}
+
+func prepareProxy(
+	cfg config.Config,
+	configDir string,
+	systemRootsPEM []byte,
+	upstreamTLS *tls.Config,
+	logLevel string,
+	logOut io.Writer,
+) (*proxy.Server, net.Addr, *ca.RootCA, error) {
+	root, err := ca.LoadRootCA(configDir)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("Root CA not ready (%w); run `mockforge init` first", err)
+	}
+	if _, _, err := ca.EnsureBundle(root, systemRootsPEM); err != nil {
+		return nil, nil, nil, fmt.Errorf("refresh merged CA bundle: %w", err)
+	}
+
+	minter, err := ca.NewLeafMinter(root, ca.LeafMinterOptions{})
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("initialize leaf cert minter: %w", err)
+	}
+
+	sink := newConsoleSink(logOut, logLevel)
+	srv, err := proxy.NewServer(proxy.Options{
+		ListenAddr:        cfg.Proxy.Listen,
+		Allowlist:         cfg.Proxy.Allowlist,
+		CertManager:       minter,
+		UpstreamTLSConfig: upstreamTLS,
+		EventSink:         sink,
+	})
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("create proxy server: %w", err)
+	}
+
+	boundAddr, err := srv.Listen()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("%w (try passing --port <free_port>)", err)
+	}
+	return srv, boundAddr, root, nil
+}
+
+func shutdownProxy(srv *proxy.Server) error {
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+	defer shutCancel()
+	return srv.Shutdown(shutCtx)
 }
 
 func closeListenerServer(srv *proxy.Server) error {

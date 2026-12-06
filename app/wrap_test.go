@@ -161,3 +161,65 @@ func TestRunWrapShutdownOnSignalCancel(t *testing.T) {
 		t.Fatalf("RunWrap took too long to shut down (%v)", time.Since(start))
 	}
 }
+
+func TestRunProxyLifecycleAndPortConflict(t *testing.T) {
+	caDir := t.TempDir()
+	if _, err := ca.EnsureRootCA(ca.EnsureOptions{ConfigDir: caDir}); err != nil {
+		t.Fatalf("EnsureRootCA failed: %v", err)
+	}
+
+	cfg := config.Default()
+	cfg.Mode = config.ModeRecord
+	cfg.Proxy.Listen = "127.0.0.1:0"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	addrCh := make(chan string, 1)
+	var logs bytes.Buffer
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- RunProxy(ctx, ProxyOptions{
+			Config:     cfg,
+			ConfigDir:  caDir,
+			FastStream: true,
+			LogLevel:   "info",
+			LogWriter:  &logs,
+			OnListen: func(addr string) {
+				addrCh <- addr
+			},
+		})
+	}()
+
+	var boundAddr string
+	select {
+	case boundAddr = <-addrCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RunProxy to bind")
+	}
+
+	// Second RunProxy on the same port must fail fast before serving.
+	conflictCfg := config.Default()
+	conflictCfg.Mode = config.ModeReplay
+	conflictCfg.Proxy.Listen = boundAddr
+	if err := RunProxy(context.Background(), ProxyOptions{
+		Config:    conflictCfg,
+		ConfigDir: caDir,
+	}); err == nil {
+		t.Fatal("expected port conflict error, got nil")
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("RunProxy returned unexpected error on graceful cancel: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunProxy did not shut down within timeout")
+	}
+
+	if !strings.Contains(logs.String(), "mockforge record listening on "+boundAddr) {
+		t.Errorf("expected startup log with mode and address, got %q", logs.String())
+	}
+}

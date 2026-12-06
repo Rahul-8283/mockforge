@@ -89,8 +89,8 @@ func newRootCmd() *cobra.Command {
 		newInitCmd(opts),
 		newDoctorCmd(opts),
 		newWrapCmd(opts),
-		stubCmd("record", "Run proxy in explicit record mode", "Phase 2"),
-		stubCmd("replay", "Run proxy in offline replay mode", "Phase 2"),
+		newRecordCmd(opts),
+		newReplayCmd(opts),
 		stubCmd("scenario", "Compile natural-language fault scenario into YAML rules", "Phase 4"),
 		stubCmd("verify", "Check recorded cassettes for live upstream schema drift", "Phase 5"),
 	)
@@ -151,8 +151,9 @@ func newInitCmd(opts *rootOptions) *cobra.Command {
 
 func newWrapCmd(opts *rootOptions) *cobra.Command {
 	var (
-		noTUI     bool
-		configDir string
+		noTUI      bool
+		fastStream bool
+		configDir  string
 	)
 
 	cmd := &cobra.Command{
@@ -178,15 +179,16 @@ func newWrapCmd(opts *rootOptions) *cobra.Command {
 			defer stop()
 
 			code, runErr := app.RunWrap(sigCtx, app.WrapOptions{
-				Config:    cfg,
-				ConfigDir: configDir,
-				ChildArgs: childArgs,
-				NoTUI:     noTUI,
-				LogLevel:  level,
-				Stdin:     cmd.InOrStdin(),
-				Stdout:    cmd.OutOrStdout(),
-				Stderr:    cmd.ErrOrStderr(),
-				LogWriter: cmd.ErrOrStderr(),
+				Config:     cfg,
+				ConfigDir:  configDir,
+				ChildArgs:  childArgs,
+				NoTUI:      noTUI,
+				FastStream: fastStream,
+				LogLevel:   level,
+				Stdin:      cmd.InOrStdin(),
+				Stdout:     cmd.OutOrStdout(),
+				Stderr:     cmd.ErrOrStderr(),
+				LogWriter:  cmd.ErrOrStderr(),
 			})
 			if runErr != nil {
 				if code != 0 {
@@ -205,8 +207,118 @@ func newWrapCmd(opts *rootOptions) *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&noTUI, "no-tui", false, "disable interactive TUI and emit concise console logs")
+	cmd.Flags().BoolVar(&fastStream, "fast-stream", false, "skip SSE delta_ms sleeps during replay")
 	cmd.Flags().StringVar(&configDir, "config-dir", "", "override directory for Root CA and merged CA bundle")
 	return cmd
+}
+
+func newRecordCmd(opts *rootOptions) *cobra.Command {
+	var (
+		allowlist []string
+		configDir string
+		noTUI     bool
+	)
+
+	cmd := &cobra.Command{
+		Use:           "record",
+		Short:         "Run standalone proxy in explicit record mode",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runStandaloneProxy(
+				cmd,
+				opts,
+				config.ModeRecord,
+				configDir,
+				noTUI,
+				false,
+				false,
+				allowlist,
+				cmd.Flags().Changed("allowlist"),
+			)
+		},
+	}
+
+	cmd.Flags().StringSliceVar(&allowlist, "allowlist", nil, "override allowlisted domains for interception")
+	cmd.Flags().StringVar(&configDir, "config-dir", "", "override directory for Root CA and merged CA bundle")
+	cmd.Flags().BoolVar(&noTUI, "no-tui", false, "disable interactive TUI and emit concise console logs")
+	return cmd
+}
+
+func newReplayCmd(opts *rootOptions) *cobra.Command {
+	var (
+		strict     bool
+		fastStream bool
+		configDir  string
+		noTUI      bool
+	)
+
+	cmd := &cobra.Command{
+		Use:           "replay",
+		Short:         "Run standalone proxy strictly offline in replay mode",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runStandaloneProxy(
+				cmd,
+				opts,
+				config.ModeReplay,
+				configDir,
+				noTUI,
+				strict,
+				fastStream,
+				nil,
+				false,
+			)
+		},
+	}
+
+	cmd.Flags().BoolVar(&strict, "strict", false, "fail with strict route/field diagnostics on replay miss")
+	cmd.Flags().BoolVar(&fastStream, "fast-stream", false, "skip SSE delta_ms sleeps during replay")
+	cmd.Flags().StringVar(&configDir, "config-dir", "", "override directory for Root CA and merged CA bundle")
+	cmd.Flags().BoolVar(&noTUI, "no-tui", false, "disable interactive TUI and emit concise console logs")
+	return cmd
+}
+
+func runStandaloneProxy(
+	cmd *cobra.Command,
+	opts *rootOptions,
+	forcedMode config.Mode,
+	configDir string,
+	noTUI bool,
+	strict bool,
+	fastStream bool,
+	allowlist []string,
+	allowlistSet bool,
+) error {
+	if opts.mode != "" && opts.mode != string(forcedMode) {
+		return fmt.Errorf("%s command always runs in %s mode (cannot combine with --mode %q)", forcedMode, forcedMode, opts.mode)
+	}
+	cfg, _, err := loadAndOverrideConfig(cmd, opts)
+	if err != nil {
+		return err
+	}
+	cfg.Mode = forcedMode
+	if allowlistSet {
+		cfg.Proxy.Allowlist = allowlist
+	}
+	level, err := opts.effectiveLogLevel()
+	if err != nil {
+		return err
+	}
+
+	sigCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	return app.RunProxy(sigCtx, app.ProxyOptions{
+		Config:     cfg,
+		ConfigDir:  configDir,
+		NoTUI:      noTUI,
+		FastStream: fastStream,
+		Strict:     strict,
+		LogLevel:   level,
+		LogWriter:  cmd.ErrOrStderr(),
+	})
 }
 
 func newDoctorCmd(opts *rootOptions) *cobra.Command {
