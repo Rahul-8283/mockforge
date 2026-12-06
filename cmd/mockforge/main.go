@@ -1,9 +1,17 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"slices"
+	"syscall"
 
+	"github.com/Rahul-8283/mockforge/app"
+	"github.com/Rahul-8283/mockforge/ca"
+	"github.com/Rahul-8283/mockforge/config"
+	"github.com/Rahul-8283/mockforge/doctor"
 	"github.com/spf13/cobra"
 )
 
@@ -13,40 +21,74 @@ var (
 	date    = "unknown"
 )
 
+type rootOptions struct {
+	cfgPath  string
+	mode     string
+	port     int
+	verbose  bool
+	logLevel string
+}
+
+func (o *rootOptions) effectiveLogLevel() (string, error) {
+	level := o.logLevel
+	if o.verbose && level == "info" {
+		level = "debug"
+	}
+	if !slices.Contains([]string{"debug", "info", "warn", "error"}, level) {
+		return "", fmt.Errorf("invalid log-level %q (expected debug|info|warn|error)", level)
+	}
+	return level, nil
+}
+
+type childExitError struct {
+	code int
+}
+
+func (e childExitError) Error() string {
+	return fmt.Sprintf("child process exited with status %d", e.code)
+}
+
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
+		var childErr childExitError
+		if errors.As(err, &childErr) {
+			os.Exit(childErr.code)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
 func newRootCmd() *cobra.Command {
-	var (
-		cfgPath string
-		mode    string
-		port    int
-	)
+	opts := &rootOptions{}
 
 	root := &cobra.Command{
 		Use:   "mockforge",
 		Short: "Local TLS-terminating MITM proxy, record-replay engine & AI API virtualizer",
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			_, err := opts.effectiveLogLevel()
+			return err
+		},
 	}
 
-	root.PersistentFlags().StringVarP(&cfgPath, "config", "c", "mockforge.yaml", "path to mockforge.yaml")
-	root.PersistentFlags().StringVar(&mode, "mode", "", "override mode (auto|record|replay)")
-	root.PersistentFlags().IntVar(&port, "port", 0, "override proxy listen port")
+	pf := root.PersistentFlags()
+	pf.StringVarP(&opts.cfgPath, "config", "c", "mockforge.yaml", "path to mockforge.yaml")
+	pf.StringVar(&opts.mode, "mode", "", "override mode (auto|record|replay)")
+	pf.IntVar(&opts.port, "port", 0, "override proxy listen port without modifying config on disk")
+	pf.BoolVarP(&opts.verbose, "verbose", "v", false, "enable verbose proxy trace logs (sets log-level to debug)")
+	pf.StringVar(&opts.logLevel, "log-level", "info", "set log level (debug|info|warn|error)")
 
 	root.AddCommand(
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print MockForge version metadata",
 			Run: func(cmd *cobra.Command, args []string) {
-				fmt.Printf("mockforge %s (commit %s, built %s)\n", version, commit, date)
+				fmt.Fprintf(cmd.OutOrStdout(), "mockforge %s (commit %s, built %s)\n", version, commit, date)
 			},
 		},
-		stubCmd("init", "Generate local ECDSA P-256 Root CA and starter config", "Phase 1"),
-		stubCmd("doctor", "Verify Root CA, proxy bundle, port binding, and LLM connectivity", "Phase 1"),
-		stubCmd("wrap", "Launch a dev command with scoped TLS proxy & CA environment", "Phase 1"),
+		newInitCmd(opts),
+		newDoctorCmd(opts),
+		newWrapCmd(opts),
 		stubCmd("record", "Run proxy in explicit record mode", "Phase 2"),
 		stubCmd("replay", "Run proxy in offline replay mode", "Phase 2"),
 		stubCmd("scenario", "Compile natural-language fault scenario into YAML rules", "Phase 4"),
@@ -54,6 +96,184 @@ func newRootCmd() *cobra.Command {
 	)
 
 	return root
+}
+
+func newInitCmd(opts *rootOptions) *cobra.Command {
+	var (
+		force     bool
+		configDir string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "init",
+		Short: "Generate local ECDSA P-256 Root CA and starter config",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := ca.EnsureRootCA(ca.EnsureOptions{
+				ConfigDir: configDir,
+				Force:     force,
+			})
+			if err != nil {
+				return err
+			}
+
+			switch {
+			case res.Created:
+				fmt.Fprintf(cmd.OutOrStdout(), "Created Root CA at %s (SHA-256: %s)\n", res.CA.CertPath, res.CA.FingerprintSHA256)
+			case res.Regenerated:
+				fmt.Fprintf(cmd.OutOrStdout(), "Regenerated Root CA at %s (SHA-256: %s)\n", res.CA.CertPath, res.CA.FingerprintSHA256)
+			default:
+				fmt.Fprintf(cmd.OutOrStdout(), "Root CA already exists at %s (SHA-256: %s)\n", res.CA.CertPath, res.CA.FingerprintSHA256)
+			}
+
+			if res.BundleRefreshed {
+				fmt.Fprintf(cmd.OutOrStdout(), "Generated merged CA bundle at %s (%d system roots)\n", res.CA.BundlePath, res.SystemRootCount)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Merged CA bundle up to date at %s (%d system roots)\n", res.CA.BundlePath, res.SystemRootCount)
+			}
+
+			created, err := config.WriteStarterIfAbsent(opts.cfgPath)
+			if err != nil {
+				return err
+			}
+			if created {
+				fmt.Fprintf(cmd.OutOrStdout(), "Created starter config %s\n", opts.cfgPath)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Config %s already exists; leaving untouched\n", opts.cfgPath)
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&force, "force", false, "overwrite existing Root CA and merged bundle")
+	cmd.Flags().StringVar(&configDir, "config-dir", "", "override directory for Root CA and merged CA bundle")
+	return cmd
+}
+
+func newWrapCmd(opts *rootOptions) *cobra.Command {
+	var (
+		noTUI     bool
+		configDir string
+	)
+
+	cmd := &cobra.Command{
+		Use:           "wrap [flags] -- <command> [args...]",
+		Short:         "Launch a dev command with scoped TLS proxy & CA environment",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			childArgs, err := extractWrapCommand(cmd, args)
+			if err != nil {
+				return err
+			}
+			cfg, _, err := loadAndOverrideConfig(cmd, opts)
+			if err != nil {
+				return err
+			}
+			level, err := opts.effectiveLogLevel()
+			if err != nil {
+				return err
+			}
+
+			sigCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			code, runErr := app.RunWrap(sigCtx, app.WrapOptions{
+				Config:    cfg,
+				ConfigDir: configDir,
+				ChildArgs: childArgs,
+				NoTUI:     noTUI,
+				LogLevel:  level,
+				Stdin:     cmd.InOrStdin(),
+				Stdout:    cmd.OutOrStdout(),
+				Stderr:    cmd.ErrOrStderr(),
+				LogWriter: cmd.ErrOrStderr(),
+			})
+			if runErr != nil {
+				if code != 0 {
+					var exitErr interface{ ExitCode() int }
+					if errors.As(runErr, &exitErr) {
+						return childExitError{code: code}
+					}
+				}
+				return runErr
+			}
+			if code != 0 {
+				return childExitError{code: code}
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&noTUI, "no-tui", false, "disable interactive TUI and emit concise console logs")
+	cmd.Flags().StringVar(&configDir, "config-dir", "", "override directory for Root CA and merged CA bundle")
+	return cmd
+}
+
+func newDoctorCmd(opts *rootOptions) *cobra.Command {
+	var (
+		configDir  string
+		jsonOutput bool
+	)
+
+	cmd := &cobra.Command{
+		Use:          "doctor",
+		Short:        "Verify Root CA, proxy bundle, port binding, and runtime diagnostics",
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			rep := doctor.Run(doctor.Options{
+				ConfigPath:     opts.cfgPath,
+				ExplicitConfig: cmd.Flags().Changed("config"),
+				ConfigDir:      configDir,
+				ModeOverride:   opts.mode,
+				PortOverride:   opts.port,
+			})
+
+			if jsonOutput {
+				if err := doctor.FormatJSON(cmd.OutOrStdout(), rep); err != nil {
+					return err
+				}
+			} else {
+				if err := doctor.FormatText(cmd.OutOrStdout(), rep); err != nil {
+					return err
+				}
+			}
+
+			if !rep.Healthy {
+				return childExitError{code: 1}
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&configDir, "config-dir", "", "override directory for Root CA and merged CA bundle")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "emit machine-readable JSON diagnostics")
+	return cmd
+}
+
+func loadAndOverrideConfig(cmd *cobra.Command, opts *rootOptions) (config.Config, bool, error) {
+	explicit := cmd.Flags().Changed("config")
+	cfg, found, err := config.LoadOrDefault(opts.cfgPath, explicit)
+	if err != nil {
+		return cfg, found, err
+	}
+	if err := cfg.ApplyOverrides(opts.mode, opts.port); err != nil {
+		return cfg, found, err
+	}
+	return cfg, found, nil
+}
+
+func extractWrapCommand(cmd *cobra.Command, args []string) ([]string, error) {
+	dash := cmd.ArgsLenAtDash()
+	var childArgs []string
+	if dash >= 0 {
+		childArgs = args[dash:]
+	} else {
+		childArgs = args
+	}
+	if len(childArgs) == 0 {
+		return nil, errors.New("wrap requires a command after -- (example: mockforge wrap -- npm run dev)")
+	}
+	return childArgs, nil
 }
 
 func stubCmd(use, short, phase string) *cobra.Command {

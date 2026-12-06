@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 
 	"gopkg.in/yaml.v3"
 )
@@ -140,6 +141,57 @@ func Load(path string) (Config, error) {
 		return cfg, err
 	}
 	return cfg, nil
+}
+
+// LoadOrDefault loads config from path, or returns Default() when explicit is false and the file is absent.
+func LoadOrDefault(path string, explicit bool) (Config, bool, error) {
+	cfg, err := Load(path)
+	if err == nil {
+		return cfg, true, nil
+	}
+	if !explicit && errors.Is(err, os.ErrNotExist) {
+		return Default(), false, nil
+	}
+	return cfg, false, err
+}
+
+// ApplyOverrides mutates in-memory runtime fields from CLI flags without altering disk files.
+func (c *Config) ApplyOverrides(mode string, port int) error {
+	if mode != "" {
+		c.Mode = Mode(mode)
+	}
+	if port != 0 {
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("invalid port %d (expected 1..65535)", port)
+		}
+		host, _, err := net.SplitHostPort(c.Proxy.Listen)
+		if err != nil || host == "" {
+			host = "127.0.0.1"
+		}
+		c.Proxy.Listen = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	return c.Validate()
+}
+
+// WriteStarterIfAbsent writes a default configuration file atomically if path does not already exist.
+func WriteStarterIfAbsent(path string) (bool, error) {
+	data, err := yaml.Marshal(Default())
+	if err != nil {
+		return false, fmt.Errorf("marshal starter config: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("create starter config %q: %w", path, err)
+	}
+	defer f.Close()
+
+	if _, err := f.Write(data); err != nil {
+		return false, fmt.Errorf("write starter config %q: %w", path, err)
+	}
+	return true, nil
 }
 
 // Validate enforces structural and runtime constraints.

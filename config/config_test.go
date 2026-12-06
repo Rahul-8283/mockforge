@@ -99,3 +99,84 @@ func TestValidateErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadOrDefault(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "mockforge.yaml")
+
+	cfg, found, err := LoadOrDefault(missing, false)
+	if err != nil {
+		t.Fatalf("LoadOrDefault(implicit missing) failed: %v", err)
+	}
+	if found {
+		t.Fatal("expected found=false when implicit config is absent")
+	}
+	if cfg.Proxy.Listen != "127.0.0.1:8899" {
+		t.Errorf("expected default listen address, got %q", cfg.Proxy.Listen)
+	}
+
+	if _, _, err := LoadOrDefault(missing, true); err == nil {
+		t.Fatal("expected error when explicit config path is missing")
+	}
+}
+
+func TestApplyOverrides(t *testing.T) {
+	cfg := Default()
+	cfg.Proxy.Listen = "0.0.0.0:8899"
+
+	if err := cfg.ApplyOverrides("replay", 9090); err != nil {
+		t.Fatalf("ApplyOverrides returned unexpected error: %v", err)
+	}
+	if cfg.Mode != ModeReplay {
+		t.Errorf("expected mode replay, got %q", cfg.Mode)
+	}
+	if cfg.Proxy.Listen != "0.0.0.0:9090" {
+		t.Errorf("expected host preserved with overridden port 0.0.0.0:9090, got %q", cfg.Proxy.Listen)
+	}
+
+	if err := cfg.ApplyOverrides("", 70000); err == nil {
+		t.Fatal("expected error for out-of-range port 70000")
+	}
+	if err := cfg.ApplyOverrides("badmode", 0); err == nil {
+		t.Fatal("expected error for invalid mode")
+	}
+}
+
+func TestWriteStarterIfAbsent(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "mockforge.yaml")
+
+	created, err := WriteStarterIfAbsent(p)
+	if err != nil {
+		t.Fatalf("WriteStarterIfAbsent(new) failed: %v", err)
+	}
+	if !created {
+		t.Fatal("expected created=true for new starter file")
+	}
+
+	loaded, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load(starter) failed: %v", err)
+	}
+	if loaded.Proxy.Listen != "127.0.0.1:8899" {
+		t.Errorf("expected default listen in starter file, got %q", loaded.Proxy.Listen)
+	}
+
+	if err := os.WriteFile(p, []byte("version: 1\nmode: replay\nproxy:\n  listen: 127.0.0.1:7777\n"), 0o600); err != nil {
+		t.Fatalf("overwrite custom file: %v", err)
+	}
+
+	created, err = WriteStarterIfAbsent(p)
+	if err != nil {
+		t.Fatalf("WriteStarterIfAbsent(existing) failed: %v", err)
+	}
+	if created {
+		t.Fatal("expected created=false when file already exists")
+	}
+
+	loaded, err = Load(p)
+	if err != nil {
+		t.Fatalf("Load(existing) failed: %v", err)
+	}
+	if loaded.Proxy.Listen != "127.0.0.1:7777" {
+		t.Errorf("expected existing config untouched, got %q", loaded.Proxy.Listen)
+	}
+}
