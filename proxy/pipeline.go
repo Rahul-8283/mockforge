@@ -104,7 +104,21 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 			cw := newCaptureResponseWriter(w, opts.Store.MaxCaptureBytes())
 			next.ServeHTTP(cw, r)
 
-			if cw.aborted || cw.overflowed || r.Context().Err() != nil || cw.status == 0 {
+			if cw.overflowed {
+				sink.Emit(TrafficEvent{
+					Timestamp:    time.Now().UTC(),
+					Protocol:     r.Proto,
+					Host:         cr.Host,
+					Method:       cr.Method,
+					Path:         cr.RawPath,
+					Status:       cw.status,
+					LatencyMS:    time.Since(start).Milliseconds(),
+					Disposition:  DispositionForwarded,
+					ErrorSummary: "response exceeded max_capture_bytes; cassette capture skipped",
+				})
+				return
+			}
+			if cw.aborted || r.Context().Err() != nil || cw.status == 0 {
 				return
 			}
 

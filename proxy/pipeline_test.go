@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -369,5 +370,78 @@ func TestPipelineGzipRecordAndReplayMiss502(t *testing.T) {
 	}
 	if !strings.Contains(string(missBody), `json.model: "gpt-4o" vs recorded "gpt-4o-mini"`) {
 		t.Fatalf("expected route mismatch diagnostic in 502 body, got:\n%s", string(missBody))
+	}
+}
+
+func TestPipelineMaxCaptureBytesStreamsWithoutPersisting(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x42}, 1024)
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(payload)
+	}))
+	defer upstream.Close()
+
+	upURL, _ := url.Parse(upstream.URL)
+	upHost, _, _ := net.SplitHostPort(upURL.Host)
+
+	st, err := store.Open(store.Options{
+		Dir:             t.TempDir(),
+		Format:          store.FormatYAML,
+		MaxCaptureBytes: 128,
+	})
+	if err != nil {
+		t.Fatalf("store.Open failed: %v", err)
+	}
+	defer st.Close()
+
+	var (
+		eventsMu sync.Mutex
+		events   []TrafficEvent
+	)
+	sink := EventSinkFunc(func(ev TrafficEvent) {
+		eventsMu.Lock()
+		events = append(events, ev)
+		eventsMu.Unlock()
+	})
+
+	_, cli, stop := startPipelineProxy(t, upHost, upstream.Certificate(), PipelineOptions{
+		Mode:          config.ModeAuto,
+		Canonicalizer: matcher.NewCanonicalizer(matcher.Options{}),
+		Scrubber:      redact.New(),
+		Store:         st,
+		EventSink:     sink,
+	})
+
+	resp, err := cli.Get(upstream.URL + "/large.bin")
+	if err != nil {
+		stop()
+		t.Fatalf("GET /large.bin failed: %v", err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	stop()
+
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("expected full %d bytes streamed to client, got %d", len(payload), len(got))
+	}
+
+	cassettes, err := filepath.Glob(filepath.Join(st.CassettesDir(), "*", "*.yaml"))
+	if err != nil {
+		t.Fatalf("glob cassettes: %v", err)
+	}
+	if len(cassettes) != 0 {
+		t.Fatalf("expected 0 cassettes when payload exceeds max_capture_bytes, got %v", cassettes)
+	}
+
+	var sawWarning bool
+	eventsMu.Lock()
+	for _, ev := range events {
+		if strings.Contains(ev.ErrorSummary, "max_capture_bytes") {
+			sawWarning = true
+		}
+	}
+	eventsMu.Unlock()
+	if !sawWarning {
+		t.Fatalf("expected warning TrafficEvent for max_capture_bytes, got %+v", events)
 	}
 }
