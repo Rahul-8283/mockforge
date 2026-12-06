@@ -414,13 +414,21 @@ func (s *Server) handleMITM(w http.ResponseWriter, host string) {
 			ReadHeaderTimeout: s.readHeaderTimeout,
 			BaseContext:       func(net.Listener) context.Context { return s.serverContext() },
 		}
-		stopH1 := context.AfterFunc(s.serverContext(), func() {
-			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = h1Srv.Shutdown(shutCtx)
-		})
+		var h1ShutOnce sync.Once
+		h1ShutDone := make(chan struct{})
+		shutdownH1 := func() {
+			h1ShutOnce.Do(func() {
+				defer close(h1ShutDone)
+				shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = h1Srv.Shutdown(shutCtx)
+			})
+		}
+		stopH1 := context.AfterFunc(s.serverContext(), shutdownH1)
 		_ = h1Srv.Serve(ln)
-		stopH1()
+		if !stopH1() {
+			<-h1ShutDone
+		}
 		_ = ln.Close()
 		_ = tlsConn.Close()
 	}()
@@ -545,9 +553,6 @@ func (s *Server) forwardRawHTTP(w http.ResponseWriter, r *http.Request, okDispos
 		disp = DispositionError
 		errSummary = streamReadErr.Error()
 	} else if r.Context().Err() != nil {
-		if reporter, ok := w.(interface{ MarkStreamAborted(error) }); ok {
-			reporter.MarkStreamAborted(r.Context().Err())
-		}
 		errSummary = "client cancelled stream"
 	}
 	s.emit(TrafficEvent{
