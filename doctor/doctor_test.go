@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Rahul-8283/mockforge/ca"
+	"github.com/Rahul-8283/mockforge/config"
 	"github.com/Rahul-8283/mockforge/store"
 )
 
@@ -386,5 +387,14 @@ webhooks:
 	})
 	if c := findCheck(t, badURLRep, "DOC-10"); c.Status != StatusFail {
 		t.Errorf("expected DOC-10 FAIL on invalid webhook URL, got %s (%s)", c.Status, c.Message)
+	}
+
+	// 3. Invalid chaos rule fields -> FAIL
+	badChaosCfg := config.Default()
+	badChaosCfg.Chaos.Rules = []config.ChaosRule{
+		{Name: "bad", Enabled: true, Match: "", FailStatus: 999, LatencyMS: -5},
+	}
+	if c := checkWebhookAndChaosReadiness(badChaosCfg); c.Status != StatusFail {
+		t.Errorf("expected DOC-10 FAIL on invalid chaos rule fields, got %s (%s)", c.Status, c.Message)
 	}
 }
