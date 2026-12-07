@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -592,7 +593,7 @@ func TestE2E_MidStreamSSEDropHTTP11AndHTTP2(t *testing.T) {
 			if chunksRead != 10 {
 				t.Errorf("expected exactly 10 SSE chunks before drop, got %d (err=%v)", chunksRead, streamReadErr)
 			}
-			if streamReadErr == nil || streamReadErr == io.EOF {
+			if errors.Is(streamReadErr, io.EOF) {
 				t.Errorf("expected abrupt stream reset error (not clean io.EOF), got %v", streamReadErr)
 			}
 
