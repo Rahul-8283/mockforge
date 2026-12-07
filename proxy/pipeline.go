@@ -10,13 +10,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rahul-8283/mockforge/chaos"
 	"github.com/Rahul-8283/mockforge/config"
 	"github.com/Rahul-8283/mockforge/matcher"
 	"github.com/Rahul-8283/mockforge/redact"
+	"github.com/Rahul-8283/mockforge/state"
 	"github.com/Rahul-8283/mockforge/store"
 )
 
-// PipelineOptions configures the Phase 2 record, scrub, and replay interception middleware.
+// WebhookScheduler schedules asynchronous local webhook callbacks for lifecycle events.
+type WebhookScheduler interface {
+	Schedule(event string, entity *state.Entity)
+}
+
+// PipelineOptions configures the record, scrub, replay, state, webhook, and chaos middleware.
 type PipelineOptions struct {
 	Mode          config.Mode
 	FastStream    bool
@@ -24,6 +31,9 @@ type PipelineOptions struct {
 	Canonicalizer *matcher.Canonicalizer
 	Scrubber      *redact.Scrubber
 	Store         *store.Store
+	State         *state.Registry
+	Webhooks      WebhookScheduler
+	Chaos         *chaos.Engine
 	EventSink     EventSink
 }
 
@@ -80,19 +90,81 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 					})
 					return
 				}
-				if found {
-					status := serveReplay(w, r, cassette, opts.FastStream)
-					sink.Emit(TrafficEvent{
-						Timestamp:   time.Now().UTC(),
-						Protocol:    r.Proto,
-						Host:        cr.Host,
-						Method:      cr.Method,
-						Path:        cr.RawPath,
-						Status:      status,
-						LatencyMS:   time.Since(start).Milliseconds(),
-						Disposition: DispositionReplayed,
-					})
-					return
+				if found || opts.State != nil {
+					var rawQuery string
+					if r.URL != nil {
+						rawQuery = r.URL.RawQuery
+					}
+
+					var dec chaos.Decision
+					if opts.Chaos != nil && (found || mode == config.ModeReplay) {
+						dec = opts.Chaos.EvaluatePreResponse(r.Context(), cr.Method, cr.Host, cr.RawPath, cr.RouteTemplate)
+						if dec.Aborted {
+							return
+						}
+						if dec.InjectStatus != 0 {
+							chaos.WriteStatusFault(w, dec)
+							sink.Emit(TrafficEvent{
+								Timestamp:    time.Now().UTC(),
+								Protocol:     r.Proto,
+								Host:         cr.Host,
+								Method:       cr.Method,
+								Path:         cr.RawPath,
+								Status:       dec.InjectStatus,
+								LatencyMS:    time.Since(start).Milliseconds(),
+								Disposition:  DispositionChaos,
+								ErrorSummary: "chaos rule " + dec.Rule.Name,
+							})
+							return
+						}
+					}
+
+					if opts.State != nil {
+						var templateBody []byte
+						if found && !cassette.Response.Streaming {
+							templateBody, _ = store.DecodePayload(cassette.Response.Body, cassette.Response.BodyEncoding)
+						}
+						stateRes := opts.State.HandleRequest(state.RequestInput{
+							Method:        cr.Method,
+							RawPath:       cr.RawPath,
+							RawQuery:      rawQuery,
+							RouteTemplate: cr.RouteTemplate,
+							RouteParams:   cr.RouteParams,
+							Body:          reqBody,
+						}, templateBody)
+						if stateRes.Handled {
+							if stateRes.Event != "" && opts.Webhooks != nil && stateRes.StatusCode >= 200 && stateRes.StatusCode < 300 {
+								opts.Webhooks.Schedule(stateRes.Event, stateRes.Entity)
+							}
+							status, disp := writeStateResponse(w, r, stateRes, dec)
+							sink.Emit(TrafficEvent{
+								Timestamp:   time.Now().UTC(),
+								Protocol:    r.Proto,
+								Host:        cr.Host,
+								Method:      cr.Method,
+								Path:        cr.RawPath,
+								Status:      status,
+								LatencyMS:   time.Since(start).Milliseconds(),
+								Disposition: disp,
+							})
+							return
+						}
+					}
+
+					if found {
+						status, disp := serveReplay(w, r, cassette, opts.FastStream, dec)
+						sink.Emit(TrafficEvent{
+							Timestamp:   time.Now().UTC(),
+							Protocol:    r.Proto,
+							Host:        cr.Host,
+							Method:      cr.Method,
+							Path:        cr.RawPath,
+							Status:      status,
+							LatencyMS:   time.Since(start).Milliseconds(),
+							Disposition: disp,
+						})
+						return
+					}
 				}
 				if mode == config.ModeReplay {
 					serveReplayMiss(w, r, canon, cr, opts.Store, sink, opts.Strict, start)
@@ -173,7 +245,31 @@ func readAndRestoreBody(r *http.Request) ([]byte, error) {
 	return body, nil
 }
 
-func serveReplay(w http.ResponseWriter, r *http.Request, c *store.Cassette, fastStream bool) int {
+func writeStateResponse(w http.ResponseWriter, r *http.Request, res state.HandleResult, dec chaos.Decision) (int, Disposition) {
+	if dec.TCPResetMidBody {
+		chaos.ServeMidBodyTCPReset(w, r, res.StatusCode, res.Headers, res.Body)
+		return res.StatusCode, DispositionChaos
+	}
+
+	body := res.Body
+	disp := DispositionReplayed
+	if dec.MalformedJSON {
+		body = chaos.CorruptJSON(body)
+		disp = DispositionChaos
+	}
+
+	for k, v := range res.Headers {
+		w.Header().Set(k, v)
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(res.StatusCode)
+	if len(body) > 0 {
+		_, _ = w.Write(body)
+	}
+	return res.StatusCode, disp
+}
+
+func serveReplay(w http.ResponseWriter, r *http.Request, c *store.Cassette, fastStream bool, dec chaos.Decision) (int, Disposition) {
 	status := c.Response.Status
 	if status == 0 {
 		status = http.StatusOK
@@ -196,37 +292,52 @@ func serveReplay(w http.ResponseWriter, r *http.Request, c *store.Cassette, fast
 		if canFlush {
 			flusher.Flush()
 		}
-		for _, chunk := range c.Response.Chunks {
+		for idx, chunk := range c.Response.Chunks {
 			if !fastStream && chunk.DeltaMS > 0 {
 				timer := time.NewTimer(time.Duration(chunk.DeltaMS) * time.Millisecond)
 				select {
 				case <-timer.C:
 				case <-r.Context().Done():
 					timer.Stop()
-					return status
+					return status, DispositionReplayed
 				}
 			}
 			if _, err := w.Write([]byte(chunk.Data)); err != nil {
-				return status
+				return status, DispositionReplayed
 			}
 			if canFlush {
 				flusher.Flush()
 			}
+			if dec.SSEDropAtChunk > 0 && idx+1 >= dec.SSEDropAtChunk && idx+1 < len(c.Response.Chunks) {
+				chaos.AbortConnection(w, r)
+				return status, DispositionChaos
+			}
 		}
-		return status
+		return status, DispositionReplayed
 	}
 
 	bodyBytes, err := store.DecodePayload(c.Response.Body, c.Response.BodyEncoding)
 	if err != nil {
 		http.Error(w, "corrupt cassette response payload", http.StatusBadGateway)
-		return http.StatusBadGateway
+		return http.StatusBadGateway, DispositionError
 	}
+	if dec.TCPResetMidBody {
+		chaos.ServeMidBodyTCPReset(w, r, status, nil, bodyBytes)
+		return status, DispositionChaos
+	}
+
+	disp := DispositionReplayed
+	if dec.MalformedJSON {
+		bodyBytes = chaos.CorruptJSON(bodyBytes)
+		disp = DispositionChaos
+	}
+
 	w.Header().Set("Content-Length", strconv.Itoa(len(bodyBytes)))
 	w.WriteHeader(status)
 	if len(bodyBytes) > 0 {
 		_, _ = w.Write(bodyBytes)
 	}
-	return status
+	return status, disp
 }
 
 func serveReplayMiss(

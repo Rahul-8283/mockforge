@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -65,7 +66,7 @@ type Options struct {
 	Now            func() time.Time
 }
 
-// Run executes checks DOC-01 through DOC-09 and returns a structured Report.
+// Run executes checks DOC-01 through DOC-10 and returns a structured Report.
 func Run(opts Options) Report {
 	lookupEnv := opts.LookupEnv
 	if lookupEnv == nil {
@@ -94,6 +95,7 @@ func Run(opts Options) Report {
 	checks = append(checks, checkPlatformAdvisories(goos))
 	checks = append(checks, checkSQLiteIndex(cfg.Storage.Dir))
 	checks = append(checks, checkCassetteHygiene(cfg.Storage.Dir))
+	checks = append(checks, checkWebhookAndChaosReadiness(cfg))
 
 	var rep Report
 	rep.Checks = checks
@@ -579,6 +581,66 @@ func cassetteHasUnredactedSecret(scrubber *redact.Scrubber, c *store.Cassette) b
 		}
 	}
 	return false
+}
+
+func checkWebhookAndChaosReadiness(cfg config.Config) CheckResult {
+	var failures []string
+	var warnings []string
+
+	if rawURL := strings.TrimSpace(cfg.Webhooks.TargetBaseURL); rawURL != "" {
+		u, err := url.Parse(rawURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			failures = append(failures, fmt.Sprintf("invalid webhooks.target_base_url %q (expected http:// or https:// URL)", cfg.Webhooks.TargetBaseURL))
+		}
+	}
+
+	for _, rule := range cfg.Webhooks.Rules {
+		provider := strings.ToLower(strings.TrimSpace(rule.Provider))
+		if provider == "" {
+			continue
+		}
+		if strings.TrimSpace(cfg.Webhooks.Secrets[provider]) == "" {
+			warnings = append(warnings, fmt.Sprintf("webhook rule %q references provider %q with an empty secret", rule.Event, provider))
+		}
+	}
+
+	for i, r := range cfg.Chaos.Rules {
+		if r.Enabled && strings.TrimSpace(r.Match) == "" {
+			failures = append(failures, fmt.Sprintf("chaos.rules[%d].match must not be empty when enabled", i))
+		}
+		if r.LatencyMS < 0 || r.JitterMS < 0 || r.FailAttempts < 0 || r.SSEDropAtChunk < 0 {
+			failures = append(failures, fmt.Sprintf("chaos.rules[%d] delays, attempts, and chunk indexes must be >= 0", i))
+		}
+		if r.FailStatus != 0 && (r.FailStatus < 100 || r.FailStatus > 599) {
+			failures = append(failures, fmt.Sprintf("chaos.rules[%d].fail_status %d out of range (100..599)", i, r.FailStatus))
+		}
+	}
+
+	if len(failures) > 0 {
+		return CheckResult{
+			ID:          "DOC-10",
+			Target:      "Webhook & Chaos Readiness",
+			Status:      StatusFail,
+			Message:     strings.Join(failures, "; "),
+			Remediation: "Fix webhooks.target_base_url or chaos.rules fields in mockforge.yaml.",
+		}
+	}
+	if len(warnings) > 0 {
+		return CheckResult{
+			ID:          "DOC-10",
+			Target:      "Webhook & Chaos Readiness",
+			Status:      StatusWarn,
+			Message:     strings.Join(warnings, "; "),
+			Remediation: "Set the referenced webhook signing secret environment variable before testing signed callbacks.",
+		}
+	}
+
+	return CheckResult{
+		ID:      "DOC-10",
+		Target:  "Webhook & Chaos Readiness",
+		Status:  StatusPass,
+		Message: "Webhook target URL, signing secrets, and chaos rules are valid",
+	}
 }
 
 // FormatText writes a human-readable diagnostic summary to w.

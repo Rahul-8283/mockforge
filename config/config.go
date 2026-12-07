@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Rahul-8283/mockforge/state"
 	"gopkg.in/yaml.v3"
 )
 
@@ -28,6 +29,7 @@ type Config struct {
 	Proxy     ProxyConfig     `yaml:"proxy"`
 	Storage   StorageConfig   `yaml:"storage"`
 	Matching  MatchingConfig  `yaml:"matching"`
+	State     StateConfig     `yaml:"state,omitempty"`
 	Webhooks  WebhooksConfig  `yaml:"webhooks"`
 	Chaos     ChaosConfig     `yaml:"chaos"`
 	Synthesis SynthesisConfig `yaml:"synthesis"`
@@ -55,10 +57,29 @@ type MatchingConfig struct {
 	RouteTemplates    []string `yaml:"route_templates"`
 }
 
+// StateConfig configures in-memory stateful resource tracking.
+type StateConfig struct {
+	Resources []state.ResourceConfig `yaml:"resources,omitempty"`
+}
+
+// WebhookRule configures an asynchronous webhook callback and optional chaos modifiers.
+type WebhookRule struct {
+	Event            string `yaml:"event"`
+	Provider         string `yaml:"provider"`
+	Path             string `yaml:"path"`
+	HeaderName       string `yaml:"header_name,omitempty"`
+	DelayMS          int    `yaml:"delay_ms,omitempty"`
+	JitterMS         int    `yaml:"jitter_ms,omitempty"`
+	Duplicate        bool   `yaml:"duplicate,omitempty"`
+	DuplicateCount   int    `yaml:"duplicate_count,omitempty"`
+	DuplicateDelayMS int    `yaml:"duplicate_delay_ms,omitempty"`
+}
+
 // WebhooksConfig configures async local webhook delivery targets and signing secrets.
 type WebhooksConfig struct {
 	TargetBaseURL string            `yaml:"target_base_url"`
 	Secrets       map[string]string `yaml:"secrets"`
+	Rules         []WebhookRule     `yaml:"rules,omitempty"`
 }
 
 // ChaosConfig configures fault injection rules and live hot-reloading.

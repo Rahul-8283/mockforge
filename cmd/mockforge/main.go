@@ -166,7 +166,7 @@ func newWrapCmd(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cfg, _, err := loadAndOverrideConfig(cmd, opts)
+			cfg, found, err := loadAndOverrideConfig(cmd, opts)
 			if err != nil {
 				return err
 			}
@@ -175,11 +175,17 @@ func newWrapCmd(opts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			cfgPath := ""
+			if found {
+				cfgPath = opts.cfgPath
+			}
+
 			sigCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
 			code, runErr := app.RunWrap(sigCtx, app.WrapOptions{
 				Config:     cfg,
+				ConfigPath: cfgPath,
 				ConfigDir:  configDir,
 				ChildArgs:  childArgs,
 				NoTUI:      noTUI,
@@ -294,7 +300,7 @@ func runStandaloneProxy(
 	if opts.mode != "" && opts.mode != string(forcedMode) {
 		return fmt.Errorf("%s command always runs in %s mode (cannot combine with --mode %q)", forcedMode, forcedMode, opts.mode)
 	}
-	cfg, _, err := loadAndOverrideConfig(cmd, opts)
+	cfg, found, err := loadAndOverrideConfig(cmd, opts)
 	if err != nil {
 		return err
 	}
@@ -307,11 +313,17 @@ func runStandaloneProxy(
 		return err
 	}
 
+	cfgPath := ""
+	if found {
+		cfgPath = opts.cfgPath
+	}
+
 	sigCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	return app.RunProxy(sigCtx, app.ProxyOptions{
 		Config:     cfg,
+		ConfigPath: cfgPath,
 		ConfigDir:  configDir,
 		NoTUI:      noTUI,
 		FastStream: fastStream,
