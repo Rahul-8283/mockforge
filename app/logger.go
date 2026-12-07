@@ -78,15 +78,21 @@ func shouldLogEvent(level string, ev proxy.TrafficEvent) bool {
 		return disp == proxy.DispositionForwarded ||
 			disp == proxy.DispositionRecorded ||
 			disp == proxy.DispositionReplayed ||
+			disp == proxy.DispositionWebhookSent ||
+			disp == proxy.DispositionWebhookDuplicate ||
+			disp == proxy.DispositionWebhookFailed ||
 			disp == proxy.DispositionError
 	case "warn":
-		return disp == proxy.DispositionError || ev.ErrorSummary != ""
+		return disp == proxy.DispositionError || disp == proxy.DispositionWebhookFailed || ev.ErrorSummary != ""
 	case "error":
 		return disp == proxy.DispositionError
 	default:
 		return disp == proxy.DispositionForwarded ||
 			disp == proxy.DispositionRecorded ||
 			disp == proxy.DispositionReplayed ||
+			disp == proxy.DispositionWebhookSent ||
+			disp == proxy.DispositionWebhookDuplicate ||
+			disp == proxy.DispositionWebhookFailed ||
 			disp == proxy.DispositionError
 	}
 }

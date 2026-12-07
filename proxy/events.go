@@ -6,11 +6,14 @@ import "time"
 type Disposition string
 
 const (
-	DispositionPassthrough Disposition = "PASSTHROUGH"
-	DispositionForwarded   Disposition = "FORWARDED"
-	DispositionRecorded    Disposition = "RECORDED"
-	DispositionReplayed    Disposition = "REPLAYED"
-	DispositionError       Disposition = "ERROR"
+	DispositionPassthrough      Disposition = "PASSTHROUGH"
+	DispositionForwarded        Disposition = "FORWARDED"
+	DispositionRecorded         Disposition = "RECORDED"
+	DispositionReplayed         Disposition = "REPLAYED"
+	DispositionWebhookSent      Disposition = "WEBHOOK_SENT"
+	DispositionWebhookDuplicate Disposition = "WEBHOOK_DUPLICATE"
+	DispositionWebhookFailed    Disposition = "WEBHOOK_FAILED"
+	DispositionError            Disposition = "ERROR"
 )
 
 // TrafficEvent captures structured telemetry for a handled connection or request.
