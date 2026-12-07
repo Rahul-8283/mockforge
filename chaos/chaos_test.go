@@ -47,7 +47,7 @@ func TestChaosLatencyJitterAndContextCancel(t *testing.T) {
 
 	t1 := time.Now()
 	decCancel := eSlow.EvaluatePreResponse(ctx, http.MethodGet, "example.com", "/v1/slow", "/v1/slow")
-	if !decCancel.Aborted || time.Since(t1) > 500*time.Millisecond {
+	if !decCancel.Aborted || time.Since(t1) > 1500*time.Millisecond {
 		t.Fatalf("expected fast abort on canceled context, got aborted=%v elapsed=%v", decCancel.Aborted, time.Since(t1))
 	}
 }

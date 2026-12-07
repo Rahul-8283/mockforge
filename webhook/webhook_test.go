@@ -137,7 +137,7 @@ func TestSchedulerDeliveryDuplicateOutOfOrderAndProxyBypass(t *testing.T) {
 				Event:    "payment.authorized",
 				Provider: ProviderRazorpay,
 				Path:     "/webhooks/razorpay",
-				DelayMS:  90,
+				DelayMS:  250,
 			},
 			{
 				Event:            "payment.captured",

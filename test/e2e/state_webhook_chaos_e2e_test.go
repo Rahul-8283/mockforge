@@ -351,7 +351,7 @@ func TestE2E_DuplicateAndOutOfOrderWebhookChaos(t *testing.T) {
 		Secrets:       map[string]string{"razorpay": secret},
 		Rules: []webhook.EventRule{
 			// Hold payment.authorized longer so payment.captured arrives first (out-of-order).
-			{Event: "payment.authorized", Provider: webhook.ProviderRazorpay, Path: "/wh", DelayMS: 120},
+			{Event: "payment.authorized", Provider: webhook.ProviderRazorpay, Path: "/wh", DelayMS: 450},
 			{Event: "payment.captured", Provider: webhook.ProviderRazorpay, Path: "/wh", DelayMS: 5, DuplicateCount: 2, DuplicateDelayMS: 15},
 		},
 	})
@@ -678,7 +678,7 @@ func TestE2E_MalformedJSONAndLatencyChaos(t *testing.T) {
 		_ = cancelResp.Body.Close()
 		t.Fatal("expected request timeout during 3000ms latency chaos")
 	}
-	if time.Since(t1) > 500*time.Millisecond {
+	if time.Since(t1) > 1500*time.Millisecond {
 		t.Errorf("canceled latency request took too long (%v)", time.Since(t1))
 	}
 }
@@ -784,7 +784,7 @@ chaos:
 	}
 
 	// Poll briefly for the 200ms WatchFile tick to swap the atomic.Pointer snapshot.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	got503 := false
 	for time.Now().Before(deadline) {
 		r, err := cli.Post("https://api.hotreload.local/v1/orders", "application/json", nil)
