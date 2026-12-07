@@ -11,6 +11,7 @@ proxy:
 storage:
   dir: .mockforge
   format: yaml # yaml | json
+  max_capture_bytes: 10485760 # 10 MiB
 
 matching:
   ignore_headers:
@@ -20,6 +21,10 @@ matching:
     - Date
     - User-Agent
     - Cookie
+  ignore_query_params:
+    - ts
+    - nonce
+    - _t
   ignore_json_fields:
     - timestamp
     - created_at

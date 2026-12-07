@@ -81,6 +81,10 @@ func TestValidateErrors(t *testing.T) {
 			mutate: func(c *Config) { c.Storage.Dir = "" },
 		},
 		{
+			name:   "negative storage max_capture_bytes",
+			mutate: func(c *Config) { c.Storage.MaxCaptureBytes = -1 },
+		},
+		{
 			name: "invalid synthesis provider when enabled",
 			mutate: func(c *Config) {
 				c.Synthesis.Enabled = true

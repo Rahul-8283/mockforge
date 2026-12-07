@@ -414,13 +414,21 @@ func (s *Server) handleMITM(w http.ResponseWriter, host string) {
 			ReadHeaderTimeout: s.readHeaderTimeout,
 			BaseContext:       func(net.Listener) context.Context { return s.serverContext() },
 		}
-		stopH1 := context.AfterFunc(s.serverContext(), func() {
-			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = h1Srv.Shutdown(shutCtx)
-		})
+		var h1ShutOnce sync.Once
+		h1ShutDone := make(chan struct{})
+		shutdownH1 := func() {
+			h1ShutOnce.Do(func() {
+				defer close(h1ShutDone)
+				shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = h1Srv.Shutdown(shutCtx)
+			})
+		}
+		stopH1 := context.AfterFunc(s.serverContext(), shutdownH1)
 		_ = h1Srv.Serve(ln)
-		stopH1()
+		if !stopH1() {
+			<-h1ShutDone
+		}
 		_ = ln.Close()
 		_ = tlsConn.Close()
 	}()
@@ -475,6 +483,9 @@ func (s *Server) forwardRawHTTP(w http.ResponseWriter, r *http.Request, okDispos
 
 	resp, err := s.transport.RoundTrip(outReq)
 	if err != nil {
+		if reporter, ok := w.(interface{ MarkStreamAborted(error) }); ok {
+			reporter.MarkStreamAborted(err)
+		}
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		s.emit(TrafficEvent{
 			Timestamp:    time.Now().UTC(),
@@ -499,11 +510,15 @@ func (s *Server) forwardRawHTTP(w http.ResponseWriter, r *http.Request, okDispos
 		flusher.Flush()
 	}
 
+	var streamReadErr error
 	buf := make([]byte, streamCopyBufSize)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				if reporter, ok := w.(interface{ MarkStreamAborted(error) }); ok {
+					reporter.MarkStreamAborted(writeErr)
+				}
 				s.emit(TrafficEvent{
 					Timestamp:    time.Now().UTC(),
 					Protocol:     r.Proto,
@@ -522,12 +537,22 @@ func (s *Server) forwardRawHTTP(w http.ResponseWriter, r *http.Request, okDispos
 			}
 		}
 		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				streamReadErr = readErr
+				if reporter, ok := w.(interface{ MarkStreamAborted(error) }); ok {
+					reporter.MarkStreamAborted(readErr)
+				}
+			}
 			break
 		}
 	}
 
 	errSummary := ""
-	if r.Context().Err() != nil {
+	disp := okDisposition
+	if streamReadErr != nil {
+		disp = DispositionError
+		errSummary = streamReadErr.Error()
+	} else if r.Context().Err() != nil {
 		errSummary = "client cancelled stream"
 	}
 	s.emit(TrafficEvent{
@@ -538,7 +563,7 @@ func (s *Server) forwardRawHTTP(w http.ResponseWriter, r *http.Request, okDispos
 		Path:         outURL.Path,
 		Status:       resp.StatusCode,
 		LatencyMS:    time.Since(start).Milliseconds(),
-		Disposition:  okDisposition,
+		Disposition:  disp,
 		ErrorSummary: errSummary,
 	})
 }

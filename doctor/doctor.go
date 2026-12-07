@@ -1,9 +1,12 @@
 package doctor
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +16,9 @@ import (
 
 	"github.com/Rahul-8283/mockforge/ca"
 	"github.com/Rahul-8283/mockforge/config"
+	"github.com/Rahul-8283/mockforge/redact"
+	"github.com/Rahul-8283/mockforge/store"
+	_ "modernc.org/sqlite"
 )
 
 // Status represents the outcome of a single diagnostic check.
@@ -59,7 +65,7 @@ type Options struct {
 	Now            func() time.Time
 }
 
-// Run executes checks DOC-01 through DOC-07 and returns a structured Report.
+// Run executes checks DOC-01 through DOC-09 and returns a structured Report.
 func Run(opts Options) Report {
 	lookupEnv := opts.LookupEnv
 	if lookupEnv == nil {
@@ -86,6 +92,8 @@ func Run(opts Options) Report {
 	checks = append(checks, checkPortBind(cfg.Proxy.Listen))
 	checks = append(checks, checkShellEnvConflicts(lookupEnv))
 	checks = append(checks, checkPlatformAdvisories(goos))
+	checks = append(checks, checkSQLiteIndex(cfg.Storage.Dir))
+	checks = append(checks, checkCassetteHygiene(cfg.Storage.Dir))
 
 	var rep Report
 	rep.Checks = checks
@@ -363,6 +371,214 @@ func checkPlatformAdvisories(goos string) CheckResult {
 		Status:  StatusPass,
 		Message: fmt.Sprintf("Platform %s supports scoped proxy and CA env vars", goos),
 	}
+}
+
+func checkSQLiteIndex(storageDir string) CheckResult {
+	dir := strings.TrimSpace(storageDir)
+	if dir == "" {
+		dir = ".mockforge"
+	}
+	dbPath := filepath.Join(dir, "index.db")
+
+	if _, err := os.Stat(dbPath); err == nil {
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			return CheckResult{
+				ID:          "DOC-08",
+				Target:      "SQLite Index Health",
+				Status:      StatusFail,
+				Message:     fmt.Sprintf("failed to open %s: %v", dbPath, err),
+				Remediation: "Delete the corrupted index.db and restart MockForge to rebuild it from cassettes/.",
+			}
+		}
+		defer db.Close()
+
+		var integrity string
+		if err := db.QueryRow("PRAGMA integrity_check;").Scan(&integrity); err != nil || integrity != "ok" {
+			msg := fmt.Sprintf("PRAGMA integrity_check failed for %s", dbPath)
+			if err != nil {
+				msg = fmt.Sprintf("%s: %v", msg, err)
+			} else {
+				msg = fmt.Sprintf("%s: %s", msg, integrity)
+			}
+			return CheckResult{
+				ID:          "DOC-08",
+				Target:      "SQLite Index Health",
+				Status:      StatusFail,
+				Message:     msg,
+				Remediation: "Remove index.db and let MockForge rebuild it automatically from cassettes/.",
+			}
+		}
+
+		return CheckResult{
+			ID:      "DOC-08",
+			Target:  "SQLite Index Health",
+			Status:  StatusPass,
+			Message: fmt.Sprintf("SQLite index at %s passed PRAGMA integrity_check", dbPath),
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return CheckResult{
+			ID:          "DOC-08",
+			Target:      "SQLite Index Health",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("cannot access %s: %v", dbPath, err),
+			Remediation: "Check filesystem permissions on the storage directory.",
+		}
+	}
+
+	probeDir := nearestExistingDir(dir)
+	tmp, err := os.CreateTemp(probeDir, ".mockforge-doc-*")
+	if err != nil {
+		return CheckResult{
+			ID:          "DOC-08",
+			Target:      "SQLite Index Health",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("storage directory %s is not writable: %v", dir, err),
+			Remediation: "Ensure the storage.dir path is writable by the current user.",
+		}
+	}
+	tmpName := tmp.Name()
+	_ = tmp.Close()
+	_ = os.Remove(tmpName)
+
+	return CheckResult{
+		ID:      "DOC-08",
+		Target:  "SQLite Index Health",
+		Status:  StatusPass,
+		Message: fmt.Sprintf("index.db not created yet; storage directory %s is writable", dir),
+	}
+}
+
+func nearestExistingDir(dir string) string {
+	cur := filepath.Clean(dir)
+	for {
+		if info, err := os.Stat(cur); err == nil && info.IsDir() {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "."
+		}
+		cur = parent
+	}
+}
+
+func checkCassetteHygiene(storageDir string) CheckResult {
+	dir := strings.TrimSpace(storageDir)
+	if dir == "" {
+		dir = ".mockforge"
+	}
+	cassettesDir := filepath.Join(dir, "cassettes")
+	if _, err := os.Stat(cassettesDir); errors.Is(err, os.ErrNotExist) {
+		return CheckResult{
+			ID:      "DOC-09",
+			Target:  "Cassette Hygiene Audit",
+			Status:  StatusPass,
+			Message: "No cassettes directory found to audit",
+		}
+	}
+
+	scrubber := redact.New()
+	var audited int
+	var flagged []string
+
+	err := filepath.WalkDir(cassettesDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if ext != ".yaml" && ext != ".yml" && ext != ".json" {
+			return nil
+		}
+		audited++
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			flagged = append(flagged, fmt.Sprintf("%s (read error)", d.Name()))
+			return nil
+		}
+		formatHint := store.FormatYAML
+		if ext == ".json" {
+			formatHint = store.FormatJSON
+		}
+		c, err := store.UnmarshalCassette(raw, formatHint)
+		if err != nil {
+			flagged = append(flagged, fmt.Sprintf("%s (parse error)", d.Name()))
+			return nil
+		}
+		if !c.Scrubbed {
+			flagged = append(flagged, fmt.Sprintf("%s (scrubbed=false)", d.Name()))
+			return nil
+		}
+		if cassetteHasUnredactedSecret(scrubber, c) {
+			flagged = append(flagged, fmt.Sprintf("%s (potential unredacted secret)", d.Name()))
+		}
+		return nil
+	})
+	if err != nil {
+		return CheckResult{
+			ID:          "DOC-09",
+			Target:      "Cassette Hygiene Audit",
+			Status:      StatusWarn,
+			Message:     fmt.Sprintf("failed to scan %s: %v", cassettesDir, err),
+			Remediation: "Verify permissions on cassettes/ before committing.",
+		}
+	}
+
+	if audited == 0 {
+		return CheckResult{
+			ID:      "DOC-09",
+			Target:  "Cassette Hygiene Audit",
+			Status:  StatusPass,
+			Message: "No cassettes found to audit",
+		}
+	}
+	if len(flagged) > 0 {
+		return CheckResult{
+			ID:          "DOC-09",
+			Target:      "Cassette Hygiene Audit",
+			Status:      StatusWarn,
+			Message:     fmt.Sprintf("Flagged %d of %d cassette(s): %s", len(flagged), audited, strings.Join(flagged, "; ")),
+			Remediation: "Re-record or remove flagged cassettes before committing to Git.",
+		}
+	}
+
+	return CheckResult{
+		ID:      "DOC-09",
+		Target:  "Cassette Hygiene Audit",
+		Status:  StatusPass,
+		Message: fmt.Sprintf("Audited %d cassette(s): all scrubbed and free of unredacted secrets", audited),
+	}
+}
+
+func cassetteHasUnredactedSecret(scrubber *redact.Scrubber, c *store.Cassette) bool {
+	if scrubber.ContainsSecret(c.Request.Query) {
+		return true
+	}
+	for _, v := range c.Request.Headers {
+		if scrubber.ContainsSecret(v) {
+			return true
+		}
+	}
+	if c.Request.BodyEncoding != "base64" && scrubber.ContainsSecret(c.Request.Body) {
+		return true
+	}
+	for _, v := range c.Response.Headers {
+		if scrubber.ContainsSecret(v) {
+			return true
+		}
+	}
+	if c.Response.BodyEncoding != "base64" && scrubber.ContainsSecret(c.Response.Body) {
+		return true
+	}
+	for _, ch := range c.Response.Chunks {
+		if scrubber.ContainsSecret(ch.Data) {
+			return true
+		}
+	}
+	return false
 }
 
 // FormatText writes a human-readable diagnostic summary to w.

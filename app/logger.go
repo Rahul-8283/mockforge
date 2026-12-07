@@ -26,7 +26,7 @@ func newConsoleSink(w io.Writer, logLevel string) proxy.EventSink {
 	var mu sync.Mutex
 
 	return proxy.EventSinkFunc(func(ev proxy.TrafficEvent) {
-		if !shouldLogEvent(level, ev.Disposition) {
+		if !shouldLogEvent(level, ev) {
 			return
 		}
 
@@ -69,16 +69,25 @@ func normalizeLogLevel(level string) string {
 	}
 }
 
-func shouldLogEvent(level string, disp proxy.Disposition) bool {
+func shouldLogEvent(level string, ev proxy.TrafficEvent) bool {
+	disp := ev.Disposition
 	switch level {
 	case "debug":
 		return true
 	case "info":
-		return disp == proxy.DispositionForwarded || disp == proxy.DispositionError
-	case "warn", "error":
+		return disp == proxy.DispositionForwarded ||
+			disp == proxy.DispositionRecorded ||
+			disp == proxy.DispositionReplayed ||
+			disp == proxy.DispositionError
+	case "warn":
+		return disp == proxy.DispositionError || ev.ErrorSummary != ""
+	case "error":
 		return disp == proxy.DispositionError
 	default:
-		return disp == proxy.DispositionForwarded || disp == proxy.DispositionError
+		return disp == proxy.DispositionForwarded ||
+			disp == proxy.DispositionRecorded ||
+			disp == proxy.DispositionReplayed ||
+			disp == proxy.DispositionError
 	}
 }
 

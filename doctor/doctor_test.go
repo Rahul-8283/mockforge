@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Rahul-8283/mockforge/ca"
+	"github.com/Rahul-8283/mockforge/store"
 )
 
 func fixtureRootsPEM(t *testing.T, count int) []byte {
@@ -68,8 +69,10 @@ func TestDoctorHealthyReport(t *testing.T) {
 		t.Fatalf("EnsureRootCA failed: %v", err)
 	}
 
+	storageDir := t.TempDir()
 	cfgPath := filepath.Join(t.TempDir(), "mockforge.yaml")
-	if err := os.WriteFile(cfgPath, []byte("version: 1\nmode: auto\nproxy:\n  listen: 127.0.0.1:0\n"), 0o600); err != nil {
+	cfgContent := "version: 1\nmode: auto\nproxy:\n  listen: 127.0.0.1:0\nstorage:\n  dir: " + storageDir + "\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
@@ -242,5 +245,88 @@ func TestFormatTextAndJSON(t *testing.T) {
 	}
 	if decoded.Failed != 1 || decoded.Healthy {
 		t.Fatalf("unexpected decoded JSON report: %+v", decoded)
+	}
+}
+
+func TestDoctorSQLiteIndexAndCassetteHygiene(t *testing.T) {
+	caDir := t.TempDir()
+	if _, err := ca.EnsureRootCA(ca.EnsureOptions{
+		ConfigDir:      caDir,
+		SystemRootsPEM: fixtureRootsPEM(t, 12),
+	}); err != nil {
+		t.Fatalf("EnsureRootCA failed: %v", err)
+	}
+
+	storageDir := t.TempDir()
+	st, err := store.Open(store.Options{Dir: storageDir, Format: store.FormatYAML})
+	if err != nil {
+		t.Fatalf("store.Open failed: %v", err)
+	}
+	if _, err := st.Save(t.Context(), &store.Cassette{
+		Version:       1,
+		Fingerprint:   "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+		Host:          "api.openai.com",
+		RouteTemplate: "/v1/chat/completions",
+		Source:        "recorded",
+		Scrubbed:      true,
+		RecordedAt:    time.Now().UTC().Format(time.RFC3339),
+		Request: store.RecordedRequest{
+			Method: "POST",
+			Path:   "/v1/chat/completions",
+			Body:   `{"model":"gpt-4o-mini"}`,
+		},
+		Response: store.RecordedResponse{
+			Status: 200,
+			Body:   `{"ok":true}`,
+		},
+	}); err != nil {
+		t.Fatalf("st.Save failed: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("st.Close failed: %v", err)
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "mockforge.yaml")
+	cfgYAML := "version: 1\nmode: auto\nproxy:\n  listen: 127.0.0.1:0\nstorage:\n  dir: " + storageDir + "\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cleanRep := Run(Options{
+		ConfigPath:     cfgPath,
+		ExplicitConfig: true,
+		ConfigDir:      caDir,
+		LookupEnv:      func(string) (string, bool) { return "", false },
+		GOOS:           "windows",
+	})
+	if c := findCheck(t, cleanRep, "DOC-08"); c.Status != StatusPass {
+		t.Errorf("expected DOC-08 PASS, got %s (%s)", c.Status, c.Message)
+	}
+	if c := findCheck(t, cleanRep, "DOC-09"); c.Status != StatusPass {
+		t.Errorf("expected DOC-09 PASS, got %s (%s)", c.Status, c.Message)
+	}
+
+	// Corrupt index.db and write an unredacted cassette fixture.
+	if err := os.WriteFile(filepath.Join(storageDir, "index.db"), []byte("not-a-sqlite-db"), 0o600); err != nil {
+		t.Fatalf("corrupt index.db: %v", err)
+	}
+	badCassette := filepath.Join(storageDir, "cassettes", "api.openai.com", "bad.yaml")
+	badYAML := "version: 1\nfingerprint: fp_bad\nhost: api.openai.com\nroute_template: /v1/chat/completions\nscrubbed: false\nrequest:\n  method: POST\n  path: /v1/chat/completions\nresponse:\n  status: 200\n  body: ok\n"
+	if err := os.WriteFile(badCassette, []byte(badYAML), 0o600); err != nil {
+		t.Fatalf("write bad cassette: %v", err)
+	}
+
+	dirtyRep := Run(Options{
+		ConfigPath:     cfgPath,
+		ExplicitConfig: true,
+		ConfigDir:      caDir,
+		LookupEnv:      func(string) (string, bool) { return "", false },
+		GOOS:           "windows",
+	})
+	if c := findCheck(t, dirtyRep, "DOC-08"); c.Status != StatusFail {
+		t.Errorf("expected DOC-08 FAIL on corrupted index.db, got %s (%s)", c.Status, c.Message)
+	}
+	if c := findCheck(t, dirtyRep, "DOC-09"); c.Status != StatusWarn {
+		t.Errorf("expected DOC-09 WARN on unredacted cassette, got %s (%s)", c.Status, c.Message)
 	}
 }

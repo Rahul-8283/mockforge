@@ -8,6 +8,8 @@ type Disposition string
 const (
 	DispositionPassthrough Disposition = "PASSTHROUGH"
 	DispositionForwarded   Disposition = "FORWARDED"
+	DispositionRecorded    Disposition = "RECORDED"
+	DispositionReplayed    Disposition = "REPLAYED"
 	DispositionError       Disposition = "ERROR"
 )
 

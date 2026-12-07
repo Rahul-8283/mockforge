@@ -1,0 +1,471 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Rahul-8283/mockforge/config"
+	"github.com/Rahul-8283/mockforge/matcher"
+	"github.com/Rahul-8283/mockforge/redact"
+	"github.com/Rahul-8283/mockforge/store"
+)
+
+// PipelineOptions configures the Phase 2 record, scrub, and replay interception middleware.
+type PipelineOptions struct {
+	Mode          config.Mode
+	FastStream    bool
+	Strict        bool
+	Canonicalizer *matcher.Canonicalizer
+	Scrubber      *redact.Scrubber
+	Store         *store.Store
+	EventSink     EventSink
+}
+
+// NewRecordReplayInterceptor returns an Options.Interceptor middleware that performs
+// semantic fingerprinting, in-memory secret scrubbing, cassette persistence, and timed offline replay.
+func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) http.Handler {
+	mode := opts.Mode
+	if mode == "" {
+		mode = config.ModeAuto
+	}
+	canon := opts.Canonicalizer
+	if canon == nil {
+		canon = matcher.NewCanonicalizer(matcher.Options{})
+	}
+	scrubber := opts.Scrubber
+	if scrubber == nil {
+		scrubber = redact.New()
+	}
+	sink := opts.EventSink
+	if sink == nil {
+		sink = nopSink{}
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if opts.Store == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			start := time.Now()
+			reqBody, err := readAndRestoreBody(r)
+			if err != nil {
+				http.Error(w, "failed to read request body", http.StatusBadRequest)
+				return
+			}
+
+			cr := canon.Canonicalize(r, reqBody)
+
+			if mode == config.ModeReplay || mode == config.ModeAuto {
+				cassette, found, err := opts.Store.Get(r.Context(), cr.Fingerprint)
+				if err != nil {
+					http.Error(w, "cassette store lookup failed", http.StatusBadGateway)
+					sink.Emit(TrafficEvent{
+						Timestamp:    time.Now().UTC(),
+						Protocol:     r.Proto,
+						Host:         cr.Host,
+						Method:       cr.Method,
+						Path:         cr.RawPath,
+						Status:       http.StatusBadGateway,
+						LatencyMS:    time.Since(start).Milliseconds(),
+						Disposition:  DispositionError,
+						ErrorSummary: err.Error(),
+					})
+					return
+				}
+				if found {
+					status := serveReplay(w, r, cassette, opts.FastStream)
+					sink.Emit(TrafficEvent{
+						Timestamp:   time.Now().UTC(),
+						Protocol:    r.Proto,
+						Host:        cr.Host,
+						Method:      cr.Method,
+						Path:        cr.RawPath,
+						Status:      status,
+						LatencyMS:   time.Since(start).Milliseconds(),
+						Disposition: DispositionReplayed,
+					})
+					return
+				}
+				if mode == config.ModeReplay {
+					serveReplayMiss(w, r, canon, cr, opts.Store, sink, opts.Strict, start)
+					return
+				}
+			}
+
+			// ModeRecord or ModeAuto cache miss: forward upstream and capture response.
+			cw := newCaptureResponseWriter(w, opts.Store.MaxCaptureBytes())
+			next.ServeHTTP(cw, r)
+
+			if cw.overflowed {
+				sink.Emit(TrafficEvent{
+					Timestamp:    time.Now().UTC(),
+					Protocol:     r.Proto,
+					Host:         cr.Host,
+					Method:       cr.Method,
+					Path:         cr.RawPath,
+					Status:       cw.status,
+					LatencyMS:    time.Since(start).Milliseconds(),
+					Disposition:  DispositionForwarded,
+					ErrorSummary: "response exceeded max_capture_bytes; cassette capture skipped",
+				})
+				return
+			}
+			if cw.aborted || cw.status == 0 {
+				return
+			}
+
+			cassette, err := buildScrubbedCassette(r, cr, reqBody, cw, scrubber)
+			if err != nil {
+				return
+			}
+			saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := opts.Store.Save(saveCtx, cassette); err != nil {
+				sink.Emit(TrafficEvent{
+					Timestamp:    time.Now().UTC(),
+					Protocol:     r.Proto,
+					Host:         cr.Host,
+					Method:       cr.Method,
+					Path:         cr.RawPath,
+					Status:       cw.status,
+					LatencyMS:    time.Since(start).Milliseconds(),
+					Disposition:  DispositionError,
+					ErrorSummary: "save cassette: " + err.Error(),
+				})
+				return
+			}
+
+			sink.Emit(TrafficEvent{
+				Timestamp:   time.Now().UTC(),
+				Protocol:    r.Proto,
+				Host:        cr.Host,
+				Method:      cr.Method,
+				Path:        cr.RawPath,
+				Status:      cw.status,
+				LatencyMS:   time.Since(start).Milliseconds(),
+				Disposition: DispositionRecorded,
+			})
+		})
+	}
+}
+
+func readAndRestoreBody(r *http.Request) ([]byte, error) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil, nil
+	}
+	body, err := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
+	}
+	return body, nil
+}
+
+func serveReplay(w http.ResponseWriter, r *http.Request, c *store.Cassette, fastStream bool) int {
+	status := c.Response.Status
+	if status == 0 {
+		status = http.StatusOK
+	}
+
+	for k, v := range c.Response.Headers {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if lower == "content-length" || lower == "content-encoding" || lower == "transfer-encoding" {
+			continue
+		}
+		if _, isHop := hopByHopHeaders[lower]; isHop {
+			continue
+		}
+		w.Header().Set(k, v)
+	}
+
+	if c.Response.Streaming {
+		w.WriteHeader(status)
+		flusher, canFlush := w.(http.Flusher)
+		if canFlush {
+			flusher.Flush()
+		}
+		for _, chunk := range c.Response.Chunks {
+			if !fastStream && chunk.DeltaMS > 0 {
+				timer := time.NewTimer(time.Duration(chunk.DeltaMS) * time.Millisecond)
+				select {
+				case <-timer.C:
+				case <-r.Context().Done():
+					timer.Stop()
+					return status
+				}
+			}
+			if _, err := w.Write([]byte(chunk.Data)); err != nil {
+				return status
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+		return status
+	}
+
+	bodyBytes, err := store.DecodePayload(c.Response.Body, c.Response.BodyEncoding)
+	if err != nil {
+		http.Error(w, "corrupt cassette response payload", http.StatusBadGateway)
+		return http.StatusBadGateway
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(bodyBytes)))
+	w.WriteHeader(status)
+	if len(bodyBytes) > 0 {
+		_, _ = w.Write(bodyBytes)
+	}
+	return status
+}
+
+func serveReplayMiss(
+	w http.ResponseWriter,
+	r *http.Request,
+	canon *matcher.Canonicalizer,
+	cr matcher.CanonicalRequest,
+	st *store.Store,
+	sink EventSink,
+	strict bool,
+	start time.Time,
+) {
+	diag, err := canon.DiagnoseMiss(r.Context(), cr, st)
+	msg := ""
+	if err != nil {
+		msg = "replay miss (diagnostic error: " + err.Error() + ")"
+	} else {
+		msg = diag.Format()
+	}
+
+	errSummary := "replay cache miss"
+	if strict {
+		w.Header().Set("X-MockForge-Replay-Strict", "true")
+		msg = "[strict] " + msg
+		errSummary = "strict replay cache miss"
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusBadGateway)
+	_, _ = io.WriteString(w, msg+"\n")
+
+	sink.Emit(TrafficEvent{
+		Timestamp:    time.Now().UTC(),
+		Protocol:     r.Proto,
+		Host:         cr.Host,
+		Method:       cr.Method,
+		Path:         cr.RawPath,
+		Status:       http.StatusBadGateway,
+		LatencyMS:    time.Since(start).Milliseconds(),
+		Disposition:  DispositionError,
+		ErrorSummary: errSummary,
+	})
+}
+
+type capturedChunk struct {
+	deltaMS int64
+	data    []byte
+}
+
+type captureResponseWriter struct {
+	w          http.ResponseWriter
+	flusher    http.Flusher
+	maxBytes   int64
+	status     int
+	streaming  bool
+	aborted    bool
+	overflowed bool
+
+	headers     http.Header
+	bodyBuf     bytes.Buffer
+	chunks      []capturedChunk
+	lastWriteAt time.Time
+}
+
+func newCaptureResponseWriter(w http.ResponseWriter, maxBytes int64) *captureResponseWriter {
+	if maxBytes <= 0 {
+		maxBytes = store.DefaultMaxCaptureBytes
+	}
+	flusher, _ := w.(http.Flusher)
+	return &captureResponseWriter{
+		w:        w,
+		flusher:  flusher,
+		maxBytes: maxBytes,
+	}
+}
+
+func (cw *captureResponseWriter) Header() http.Header {
+	return cw.w.Header()
+}
+
+func (cw *captureResponseWriter) Unwrap() http.ResponseWriter {
+	return cw.w
+}
+
+func (cw *captureResponseWriter) MarkStreamAborted(_ error) {
+	cw.aborted = true
+}
+
+func (cw *captureResponseWriter) WriteHeader(statusCode int) {
+	if cw.status != 0 {
+		return
+	}
+	cw.status = statusCode
+	cw.headers = cw.w.Header().Clone()
+	cw.streaming = isStreamingHeader(cw.headers)
+	cw.lastWriteAt = time.Now()
+	cw.w.WriteHeader(statusCode)
+}
+
+func (cw *captureResponseWriter) Write(p []byte) (int, error) {
+	if cw.status == 0 {
+		cw.WriteHeader(http.StatusOK)
+	}
+	n, err := cw.w.Write(p)
+	if err != nil {
+		cw.aborted = true
+	}
+	if n > 0 && !cw.aborted && !cw.overflowed {
+		if cw.streaming {
+			now := time.Now()
+			delta := now.Sub(cw.lastWriteAt).Milliseconds()
+			if delta < 0 {
+				delta = 0
+			}
+			cw.lastWriteAt = now
+			cw.chunks = append(cw.chunks, capturedChunk{
+				deltaMS: delta,
+				data:    bytes.Clone(p[:n]),
+			})
+		} else {
+			if int64(cw.bodyBuf.Len()+n) > cw.maxBytes {
+				cw.overflowed = true
+				cw.bodyBuf.Reset()
+			} else {
+				cw.bodyBuf.Write(p[:n])
+			}
+		}
+	}
+	return n, err
+}
+
+func (cw *captureResponseWriter) Flush() {
+	if cw.flusher != nil {
+		cw.flusher.Flush()
+	}
+}
+
+func isStreamingHeader(h http.Header) bool {
+	ct := h.Get("Content-Type")
+	if ct == "" {
+		return false
+	}
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		mt = strings.ToLower(strings.TrimSpace(ct))
+	} else {
+		mt = strings.ToLower(mt)
+	}
+	return mt == "text/event-stream" || mt == "application/x-ndjson"
+}
+
+func buildScrubbedCassette(
+	r *http.Request,
+	cr matcher.CanonicalRequest,
+	reqBody []byte,
+	cw *captureResponseWriter,
+	scrubber *redact.Scrubber,
+) (*store.Cassette, error) {
+	scrubbedReqHeaders := flattenHeader(scrubber.ScrubHeaders(r.Header))
+	reqCT := r.Header.Get("Content-Type")
+	scrubbedReqBody := scrubber.ScrubBody(reqCT, reqBody)
+	reqBodyStr, reqBodyEnc := store.EncodePayload(reqCT, scrubbedReqBody)
+
+	rawQuery := ""
+	if r.URL != nil {
+		rawQuery = scrubber.ScrubQuery(r.URL.RawQuery)
+	}
+
+	rawRespHeaders := flattenHeader(cw.headers)
+	respEncoding := headerValueCI(rawRespHeaders, "Content-Encoding")
+	respCT := headerValueCI(rawRespHeaders, "Content-Type")
+	cleanRespHeaders := store.StripStaleEncodingHeaders(rawRespHeaders)
+	scrubbedRespHeaders := scrubber.ScrubHeaderMap(cleanRespHeaders)
+
+	respRecord := store.RecordedResponse{
+		Status:    cw.status,
+		Headers:   scrubbedRespHeaders,
+		Streaming: cw.streaming,
+	}
+
+	if cw.streaming {
+		chunks := make([]store.StreamChunk, 0, len(cw.chunks))
+		for _, ch := range cw.chunks {
+			scrubbedChunk := scrubber.ScrubSSEChunk(ch.data)
+			chunks = append(chunks, store.StreamChunk{
+				DeltaMS: ch.deltaMS,
+				Data:    string(scrubbedChunk),
+			})
+		}
+		respRecord.Chunks = chunks
+	} else {
+		plainBody, err := store.DecompressBody(respEncoding, cw.bodyBuf.Bytes())
+		if err != nil {
+			return nil, err
+		}
+		scrubbedRespBody := scrubber.ScrubBody(respCT, plainBody)
+		bodyStr, bodyEnc := store.EncodePayload(respCT, scrubbedRespBody)
+		respRecord.Body = bodyStr
+		respRecord.BodyEncoding = bodyEnc
+	}
+
+	return &store.Cassette{
+		Version:       1,
+		Fingerprint:   cr.Fingerprint,
+		Host:          cr.Host,
+		RouteTemplate: cr.RouteTemplate,
+		Source:        "recorded",
+		Scrubbed:      true,
+		RecordedAt:    time.Now().UTC().Format(time.RFC3339),
+		Request: store.RecordedRequest{
+			Method:       cr.Method,
+			Path:         cr.RawPath,
+			Query:        rawQuery,
+			Headers:      scrubbedReqHeaders,
+			Body:         reqBodyStr,
+			BodyEncoding: reqBodyEnc,
+		},
+		Response: respRecord,
+	}, nil
+}
+
+func flattenHeader(h http.Header) map[string]string {
+	if len(h) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(h))
+	for k, vals := range h {
+		if len(vals) > 0 {
+			out[k] = strings.Join(vals, ", ")
+		}
+	}
+	return out
+}
+
+func headerValueCI(h map[string]string, name string) string {
+	for k, v := range h {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}

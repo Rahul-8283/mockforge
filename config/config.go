@@ -41,15 +41,17 @@ type ProxyConfig struct {
 
 // StorageConfig configures cassette persistence and index location.
 type StorageConfig struct {
-	Dir    string `yaml:"dir"`
-	Format string `yaml:"format"`
+	Dir             string `yaml:"dir"`
+	Format          string `yaml:"format"`
+	MaxCaptureBytes int64  `yaml:"max_capture_bytes,omitempty"`
 }
 
 // MatchingConfig configures semantic request normalization and route templates.
 type MatchingConfig struct {
-	IgnoreHeaders    []string `yaml:"ignore_headers"`
-	IgnoreJSONFields []string `yaml:"ignore_json_fields"`
-	RouteTemplates   []string `yaml:"route_templates"`
+	IgnoreHeaders     []string `yaml:"ignore_headers"`
+	IgnoreQueryParams []string `yaml:"ignore_query_params,omitempty"`
+	IgnoreJSONFields  []string `yaml:"ignore_json_fields"`
+	RouteTemplates    []string `yaml:"route_templates"`
 }
 
 // WebhooksConfig configures async local webhook delivery targets and signing secrets.
@@ -103,12 +105,16 @@ func Default() Config {
 			Listen: "127.0.0.1:8899",
 		},
 		Storage: StorageConfig{
-			Dir:    ".mockforge",
-			Format: "yaml",
+			Dir:             ".mockforge",
+			Format:          "yaml",
+			MaxCaptureBytes: 10 * 1024 * 1024,
 		},
 		Matching: MatchingConfig{
 			IgnoreHeaders: []string{
 				"Authorization", "Proxy-Authorization", "X-Request-Id", "Date", "User-Agent", "Cookie",
+			},
+			IgnoreQueryParams: []string{
+				"ts", "nonce", "_t",
 			},
 			IgnoreJSONFields: []string{
 				"timestamp", "created_at", "updated_at", "nonce", "request_id", "idempotency_key",
@@ -210,6 +216,9 @@ func (c Config) Validate() error {
 	}
 	if c.Storage.Dir == "" {
 		return errors.New("storage.dir must not be empty")
+	}
+	if c.Storage.MaxCaptureBytes < 0 {
+		return fmt.Errorf("storage.max_capture_bytes must be >= 0 (got %d)", c.Storage.MaxCaptureBytes)
 	}
 	if c.Synthesis.Enabled && !slices.Contains([]string{"gemini", "claude", "openai"}, c.Synthesis.Provider) {
 		return fmt.Errorf("invalid synthesis.provider %q", c.Synthesis.Provider)

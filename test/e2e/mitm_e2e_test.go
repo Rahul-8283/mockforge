@@ -57,16 +57,19 @@ func startE2EProxy(t *testing.T, opts proxy.Options) (*url.URL, func()) {
 	}()
 
 	proxyURL, _ := url.Parse("http://" + addr.String())
+	var stopOnce sync.Once
 	return proxyURL, func() {
-		cancel()
-		shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer shutCancel()
-		if err := srv.Shutdown(shutCtx); err != nil {
-			t.Errorf("proxy shutdown failed: %v", err)
-		}
-		if err := <-errCh; err != nil {
-			t.Errorf("proxy serve error: %v", err)
-		}
+		stopOnce.Do(func() {
+			cancel()
+			shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer shutCancel()
+			if err := srv.Shutdown(shutCtx); err != nil {
+				t.Errorf("proxy shutdown failed: %v", err)
+			}
+			if err := <-errCh; err != nil {
+				t.Errorf("proxy serve error: %v", err)
+			}
+		})
 	}
 }
 
