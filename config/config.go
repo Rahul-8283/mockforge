@@ -101,6 +101,7 @@ type ChaosRule struct {
 	SSEDropAtChunk  int               `yaml:"sse_drop_at_chunk"`
 	TCPResetMidBody bool              `yaml:"tcp_reset_mid_body"`
 	MalformedJSON   bool              `yaml:"malformed_json,omitempty"`
+	CounterScope    string            `yaml:"counter_scope,omitempty"`
 }
 
 // SynthesisConfig configures AI cache-miss synthesis and scenario compilation.
@@ -255,6 +256,9 @@ func (c Config) Validate() error {
 		}
 		if r.FailStatus != 0 && (r.FailStatus < 100 || r.FailStatus > 599) {
 			return fmt.Errorf("chaos.rules[%d].fail_status %d out of range (100..599)", i, r.FailStatus)
+		}
+		if r.CounterScope != "" && !slices.Contains([]string{"route", "rule", "instance"}, r.CounterScope) {
+			return fmt.Errorf("chaos.rules[%d].counter_scope %q invalid (expected route|rule|instance)", i, r.CounterScope)
 		}
 	}
 	return nil

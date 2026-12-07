@@ -614,6 +614,9 @@ func checkWebhookAndChaosReadiness(cfg config.Config) CheckResult {
 		if r.FailStatus != 0 && (r.FailStatus < 100 || r.FailStatus > 599) {
 			failures = append(failures, fmt.Sprintf("chaos.rules[%d].fail_status %d out of range (100..599)", i, r.FailStatus))
 		}
+		if r.CounterScope != "" && r.CounterScope != "route" && r.CounterScope != "rule" && r.CounterScope != "instance" {
+			failures = append(failures, fmt.Sprintf("chaos.rules[%d].counter_scope %q invalid (expected route|rule|instance)", i, r.CounterScope))
+		}
 	}
 
 	if len(failures) > 0 {

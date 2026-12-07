@@ -172,12 +172,9 @@ func (e *Engine) EvaluatePreResponse(ctx context.Context, method, host, path, ro
 	}
 
 	// 2. Evaluate atomic retry counter (fail_attempts) or unconditional fail_status.
-	routeKey := strings.ToUpper(strings.TrimSpace(method)) + ":" + path
-	if routeTemplate != "" {
-		routeKey = strings.ToUpper(strings.TrimSpace(method)) + ":" + routeTemplate
-	}
 	if matched.FailAttempts > 0 {
-		attempt := e.incrementCounter(matched.Name + ":" + routeKey)
+		counterKey := buildCounterKey(*matched, method, path, routeTemplate)
+		attempt := e.incrementCounter(counterKey)
 		if attempt <= int64(matched.FailAttempts) {
 			status := matched.FailStatus
 			if status == 0 {
@@ -213,6 +210,22 @@ func (e *Engine) EvaluatePreResponse(ctx context.Context, method, host, path, ro
 func (e *Engine) incrementCounter(key string) int64 {
 	val, _ := e.counters.LoadOrStore(key, &atomic.Int64{})
 	return val.(*atomic.Int64).Add(1)
+}
+
+func buildCounterKey(rule config.ChaosRule, method, path, routeTemplate string) string {
+	upperMethod := strings.ToUpper(strings.TrimSpace(method))
+	switch strings.ToLower(strings.TrimSpace(rule.CounterScope)) {
+	case "rule":
+		return rule.Name + ":*"
+	case "instance":
+		return rule.Name + ":" + upperMethod + ":" + path
+	default: // "route"
+		target := path
+		if routeTemplate != "" {
+			target = routeTemplate
+		}
+		return rule.Name + ":" + upperMethod + ":" + target
+	}
 }
 
 func ruleMatches(pattern, method, host, path, routeTemplate string) bool {

@@ -88,6 +88,27 @@ func TestChaosRetryCountersAndRateLimit429(t *testing.T) {
 	if decReset.InjectStatus != http.StatusTooManyRequests {
 		t.Fatalf("after ResetRuleCounter: expected 429, got %d", decReset.InjectStatus)
 	}
+
+	// Instance scope isolates retry counters across distinct order IDs.
+	eInst := NewEngine([]config.ChaosRule{
+		{
+			Name:         "per-order-429",
+			Enabled:      true,
+			Match:        "POST /v1/orders/:id/capture",
+			FailAttempts: 1,
+			FailStatus:   http.StatusTooManyRequests,
+			CounterScope: "instance",
+		},
+	})
+	if d := eInst.EvaluatePreResponse(context.Background(), http.MethodPost, "api.razorpay.com", "/v1/orders/order_1/capture", "/v1/orders/:id/capture"); d.InjectStatus != 429 {
+		t.Fatalf("order_1 attempt 1: expected 429, got %d", d.InjectStatus)
+	}
+	if d := eInst.EvaluatePreResponse(context.Background(), http.MethodPost, "api.razorpay.com", "/v1/orders/order_1/capture", "/v1/orders/:id/capture"); d.InjectStatus != 0 {
+		t.Fatalf("order_1 attempt 2: expected 0, got %d", d.InjectStatus)
+	}
+	if d := eInst.EvaluatePreResponse(context.Background(), http.MethodPost, "api.razorpay.com", "/v1/orders/order_2/capture", "/v1/orders/:id/capture"); d.InjectStatus != 429 {
+		t.Fatalf("order_2 attempt 1: expected separate counter 429, got %d", d.InjectStatus)
+	}
 }
 
 func TestChaosCorruptJSONAndProtocolAborts(t *testing.T) {
