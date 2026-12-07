@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -78,6 +79,7 @@ type ChaosRule struct {
 	FailHeaders     map[string]string `yaml:"fail_headers"`
 	SSEDropAtChunk  int               `yaml:"sse_drop_at_chunk"`
 	TCPResetMidBody bool              `yaml:"tcp_reset_mid_body"`
+	MalformedJSON   bool              `yaml:"malformed_json,omitempty"`
 }
 
 // SynthesisConfig configures AI cache-miss synthesis and scenario compilation.
@@ -222,6 +224,17 @@ func (c Config) Validate() error {
 	}
 	if c.Synthesis.Enabled && !slices.Contains([]string{"gemini", "claude", "openai"}, c.Synthesis.Provider) {
 		return fmt.Errorf("invalid synthesis.provider %q", c.Synthesis.Provider)
+	}
+	for i, r := range c.Chaos.Rules {
+		if r.Enabled && strings.TrimSpace(r.Match) == "" {
+			return fmt.Errorf("chaos.rules[%d].match must not be empty when enabled", i)
+		}
+		if r.LatencyMS < 0 || r.JitterMS < 0 || r.FailAttempts < 0 || r.SSEDropAtChunk < 0 {
+			return fmt.Errorf("chaos.rules[%d] delays, attempts, and chunk indexes must be >= 0", i)
+		}
+		if r.FailStatus != 0 && (r.FailStatus < 100 || r.FailStatus > 599) {
+			return fmt.Errorf("chaos.rules[%d].fail_status %d out of range (100..599)", i, r.FailStatus)
+		}
 	}
 	return nil
 }
