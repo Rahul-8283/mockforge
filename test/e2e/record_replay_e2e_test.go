@@ -407,8 +407,8 @@ func TestE2E_SSETimedCaptureAndOfflineReplay(t *testing.T) {
 	_ = fastResp.Body.Close()
 	fastElapsed := time.Since(t1)
 
-	if fastElapsed >= 100*time.Millisecond {
-		t.Errorf("expected --fast-stream replay <100ms, took %v", fastElapsed)
+	if fastElapsed >= timedElapsed/2 {
+		t.Errorf("expected --fast-stream replay (%v) to be much faster than timed replay (%v)", fastElapsed, timedElapsed)
 	}
 	if !bytes.Equal(fastBody, liveBody) || !bytes.Equal(timedBuf.Bytes(), liveBody) {
 		t.Errorf("SSE replay body mismatch vs live recording")
@@ -451,7 +451,6 @@ func TestE2E_AbortedMidStreamRecordingProtection(t *testing.T) {
 		Scrubber:      redact.New(),
 		Store:         st,
 	})
-	defer stopProxy()
 
 	cli := newPipelineTestClient(proxyURL, clientPool, false)
 	defer cli.CloseIdleConnections()
@@ -477,9 +476,7 @@ func TestE2E_AbortedMidStreamRecordingProtection(t *testing.T) {
 	}
 	cancelReq()
 	_ = resp.Body.Close()
-
-	// Allow proxy handler goroutine to unwind and verify nothing was written.
-	time.Sleep(80 * time.Millisecond)
+	stopProxy()
 
 	if !upstreamEntered.Load() {
 		t.Fatal("expected request to reach upstream")

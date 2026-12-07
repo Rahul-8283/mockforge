@@ -1,0 +1,24 @@
+version: 1
+fingerprint: 1ab4b5179997251b9109983def9900bd5f5f52e44ec7a8bce850c5ab343ddc7a
+host: 127.0.0.1:59361
+route_template: /mitm
+source: recorded
+scrubbed: true
+recorded_at: "2026-12-07T03:26:02Z"
+request:
+    method: GET
+    path: /mitm
+    headers:
+        Accept: '*/*'
+        Accept-Encoding: br, gzip, deflate
+        Accept-Language: '*'
+        Connection: keep-alive
+        Sec-Fetch-Mode: cors
+        User-Agent: node
+response:
+    status: 200
+    headers:
+        Content-Type: text/plain; charset=utf-8
+        Date: Mon, 07 Dec 2026 03:26:02 GMT
+    streaming: false
+    body: node-mitm-ok

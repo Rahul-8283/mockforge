@@ -118,6 +118,7 @@ console.log("node-ok");
 	cfg := config.Default()
 	cfg.Proxy.Listen = "127.0.0.1:0"
 	cfg.Proxy.Allowlist = []string{allowHost}
+	cfg.Storage.Dir = t.TempDir()
 
 	var stdout, stderr, logs bytes.Buffer
 	code, err := app.RunWrap(context.Background(), app.WrapOptions{
@@ -201,6 +202,7 @@ print("python-ok")
 	cfg := config.Default()
 	cfg.Proxy.Listen = "127.0.0.1:0"
 	cfg.Proxy.Allowlist = []string{allowHost}
+	cfg.Storage.Dir = t.TempDir()
 
 	var stdout, stderr, logs bytes.Buffer
 	code, err := app.RunWrap(context.Background(), app.WrapOptions{
@@ -260,6 +262,7 @@ func TestSmoke_WrapCurlSSE(t *testing.T) {
 	cfg := config.Default()
 	cfg.Proxy.Listen = "127.0.0.1:0"
 	cfg.Proxy.Allowlist = []string{allowHost}
+	cfg.Storage.Dir = t.TempDir()
 
 	var stdout, stderr, logs bytes.Buffer
 	// Pass --cacert explicitly to handle macOS SecureTransport curl builds while routing via HTTPS_PROXY.
@@ -306,6 +309,7 @@ func TestSmoke_WrapSignalCleanupFreesProxyPort(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Proxy.Listen = portAddr
+	cfg.Storage.Dir = t.TempDir()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
