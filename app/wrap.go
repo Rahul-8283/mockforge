@@ -18,6 +18,7 @@ import (
 	"github.com/Rahul-8283/mockforge/redact"
 	"github.com/Rahul-8283/mockforge/state"
 	"github.com/Rahul-8283/mockforge/store"
+	"github.com/Rahul-8283/mockforge/synth"
 	"github.com/Rahul-8283/mockforge/webhook"
 )
 
@@ -238,6 +239,7 @@ func prepareProxy(
 	if err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("initialize cassette store: %w", err)
 	}
+	synth.NewInferrer(st).Attach(st)
 
 	sink := newConsoleSink(logOut, logLevel)
 	canon := matcher.NewFromConfig(cfg.Matching)

@@ -33,6 +33,7 @@ type cachedCassette struct {
 type Store struct {
 	dir             string
 	cassettesDir    string
+	schemasDir      string
 	tmpDir          string
 	dbPath          string
 	format          string
@@ -46,6 +47,10 @@ type Store struct {
 
 	cacheMu sync.RWMutex
 	cache   map[string]cachedCassette
+
+	onSaveMu      sync.RWMutex
+	onRecordSaved func(*Cassette)
+	bgWG          sync.WaitGroup
 }
 
 // Open initializes the cassette directories, opens the SQLite WAL index, and auto-rebuilds
@@ -65,11 +70,15 @@ func Open(opts Options) (*Store, error) {
 	}
 
 	cassettesDir := filepath.Join(dir, "cassettes")
+	schemasDir := filepath.Join(dir, "schemas")
 	tmpDir := filepath.Join(dir, "tmp")
 	dbPath := filepath.Join(dir, "index.db")
 
 	if err := os.MkdirAll(cassettesDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create cassettes dir: %w", err)
+	}
+	if err := os.MkdirAll(schemasDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create schemas dir: %w", err)
 	}
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create tmp dir: %w", err)
@@ -86,6 +95,7 @@ func Open(opts Options) (*Store, error) {
 	s := &Store{
 		dir:             dir,
 		cassettesDir:    cassettesDir,
+		schemasDir:      schemasDir,
 		tmpDir:          tmpDir,
 		dbPath:          dbPath,
 		format:          format,
@@ -193,6 +203,19 @@ func (s *Store) Save(ctx context.Context, c *Cassette) (string, error) {
 				modTime:  info.ModTime(),
 			}
 			s.cacheMu.Unlock()
+		}
+	}
+
+	if c.Source == "recorded" {
+		s.onSaveMu.RLock()
+		cb := s.onRecordSaved
+		s.onSaveMu.RUnlock()
+		if cb != nil {
+			s.bgWG.Add(1)
+			go func(snap *Cassette) {
+				defer s.bgWG.Done()
+				cb(snap)
+			}(c)
 		}
 	}
 
@@ -342,11 +365,12 @@ func (s *Store) RebuildIndex(ctx context.Context) (int, error) {
 	return len(recs), nil
 }
 
-// Close checkpoints the SQLite WAL and closes the database handle.
+// Close waits for background hooks, checkpoints the SQLite WAL, and closes the database handle.
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.bgWG.Wait()
 	return s.index.CheckpointAndClose()
 }
 
