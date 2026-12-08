@@ -110,6 +110,7 @@ type SynthesisConfig struct {
 	Provider         string `yaml:"provider"`
 	Model            string `yaml:"model,omitempty"`
 	MaxRepairRetries int    `yaml:"max_repair_retries"`
+	OfflineFallback  bool   `yaml:"offline_fallback,omitempty"`
 }
 
 // VerifyConfig configures live API schema drift verification.

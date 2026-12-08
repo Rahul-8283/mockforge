@@ -601,4 +601,39 @@ func TestPipelineSynthesisEdgeCases(t *testing.T) {
 	if rErr.StatusCode != http.StatusBadGateway || !strings.Contains(string(bErr), "429") {
 		t.Fatalf("expected 502 with 429 diagnostic, got %d: %s", rErr.StatusCode, string(bErr))
 	}
+
+	// 4. ModeAuto with OfflineSynthFallback: true synthesizes on cache miss without forwarding upstream.
+	stAuto, err := store.Open(store.Options{Dir: t.TempDir(), Format: store.FormatYAML})
+	if err != nil {
+		t.Fatalf("store.Open failed: %v", err)
+	}
+	defer stAuto.Close()
+	synAuto, err := synth.NewSynthesizer(synth.SynthesizerOptions{
+		Store: stAuto,
+		Client: stubSynthProvider{fn: func(_ context.Context, _ synth.GenerateRequest) ([]byte, error) {
+			return []byte(`{"status":200,"headers":{"Content-Type":"application/json"},"body":{"mode":"auto_fallback"}}`), nil
+		}},
+	})
+	if err != nil {
+		t.Fatalf("NewSynthesizer failed: %v", err)
+	}
+	_, cliAuto, stopAuto := startPipelineProxy(t, "api.brandnew.test", nil, PipelineOptions{
+		Mode:                 config.ModeAuto,
+		OfflineSynthFallback: true,
+		Canonicalizer:        matcher.NewCanonicalizer(matcher.Options{}),
+		Scrubber:             redact.New(),
+		Store:                stAuto,
+		Synthesizer:          synAuto,
+	})
+	rAuto, err := cliAuto.Get("https://api.brandnew.test/v1/auto-fallback")
+	if err != nil {
+		stopAuto()
+		t.Fatalf("GET auto fallback failed: %v", err)
+	}
+	bAuto, _ := io.ReadAll(rAuto.Body)
+	_ = rAuto.Body.Close()
+	stopAuto()
+	if rAuto.StatusCode != http.StatusOK || !strings.Contains(string(bAuto), "auto_fallback") {
+		t.Fatalf("expected synthesized 200 auto_fallback, got %d: %s", rAuto.StatusCode, string(bAuto))
+	}
 }

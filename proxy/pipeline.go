@@ -31,10 +31,11 @@ type ResponseSynthesizer interface {
 
 // PipelineOptions configures the record, scrub, replay, state, webhook, chaos, and synthesis middleware.
 type PipelineOptions struct {
-	Mode          config.Mode
-	FastStream    bool
-	Strict        bool
-	Canonicalizer *matcher.Canonicalizer
+	Mode                 config.Mode
+	FastStream           bool
+	Strict               bool
+	OfflineSynthFallback bool
+	Canonicalizer        *matcher.Canonicalizer
 	Scrubber      *redact.Scrubber
 	Store         *store.Store
 	State         *state.Registry
@@ -175,45 +176,14 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 				}
 				if mode == config.ModeReplay {
 					if opts.Synthesizer != nil && !opts.Strict {
-						rawQuery := ""
-						if r.URL != nil {
-							rawQuery = r.URL.RawQuery
-						}
-						synthCassette, synthErr := opts.Synthesizer.Synthesize(r.Context(), synth.SynthesisRequest{
-							Canonical:  cr,
-							RawHeaders: r.Header,
-							RawQuery:   rawQuery,
-							RawBody:    reqBody,
-						})
-						if synthErr != nil {
-							http.Error(w, "synthesis failed: "+synthErr.Error(), http.StatusBadGateway)
-							sink.Emit(TrafficEvent{
-								Timestamp:    time.Now().UTC(),
-								Protocol:     r.Proto,
-								Host:         cr.Host,
-								Method:       cr.Method,
-								Path:         cr.RawPath,
-								Status:       http.StatusBadGateway,
-								LatencyMS:    time.Since(start).Milliseconds(),
-								Disposition:  DispositionError,
-								ErrorSummary: "synthesis failed: " + synthErr.Error(),
-							})
-							return
-						}
-						status, _ := serveReplay(w, r, synthCassette, opts.FastStream, chaos.Decision{})
-						sink.Emit(TrafficEvent{
-							Timestamp:   time.Now().UTC(),
-							Protocol:    r.Proto,
-							Host:        cr.Host,
-							Method:      cr.Method,
-							Path:        cr.RawPath,
-							Status:      status,
-							LatencyMS:   time.Since(start).Milliseconds(),
-							Disposition: DispositionAISynth,
-						})
+						serveSynthesizedMiss(w, r, cr, reqBody, opts, sink, start)
 						return
 					}
 					serveReplayMiss(w, r, canon, cr, opts.Store, sink, opts.Strict, start)
+					return
+				}
+				if mode == config.ModeAuto && opts.OfflineSynthFallback && opts.Synthesizer != nil && !opts.Strict {
+					serveSynthesizedMiss(w, r, cr, reqBody, opts, sink, start)
 					return
 				}
 			}
@@ -625,4 +595,51 @@ func headerValueCI(h map[string]string, name string) string {
 		}
 	}
 	return ""
+}
+
+func serveSynthesizedMiss(
+	w http.ResponseWriter,
+	r *http.Request,
+	cr matcher.CanonicalRequest,
+	reqBody []byte,
+	opts PipelineOptions,
+	sink EventSink,
+	start time.Time,
+) {
+	rawQuery := ""
+	if r.URL != nil {
+		rawQuery = r.URL.RawQuery
+	}
+	synthCassette, synthErr := opts.Synthesizer.Synthesize(r.Context(), synth.SynthesisRequest{
+		Canonical:  cr,
+		RawHeaders: r.Header,
+		RawQuery:   rawQuery,
+		RawBody:    reqBody,
+	})
+	if synthErr != nil {
+		http.Error(w, "synthesis failed: "+synthErr.Error(), http.StatusBadGateway)
+		sink.Emit(TrafficEvent{
+			Timestamp:    time.Now().UTC(),
+			Protocol:     r.Proto,
+			Host:         cr.Host,
+			Method:       cr.Method,
+			Path:         cr.RawPath,
+			Status:       http.StatusBadGateway,
+			LatencyMS:    time.Since(start).Milliseconds(),
+			Disposition:  DispositionError,
+			ErrorSummary: "synthesis failed: " + synthErr.Error(),
+		})
+		return
+	}
+	status, _ := serveReplay(w, r, synthCassette, opts.FastStream, chaos.Decision{})
+	sink.Emit(TrafficEvent{
+		Timestamp:   time.Now().UTC(),
+		Protocol:    r.Proto,
+		Host:        cr.Host,
+		Method:      cr.Method,
+		Path:        cr.RawPath,
+		Status:      status,
+		LatencyMS:   time.Since(start).Milliseconds(),
+		Disposition: DispositionAISynth,
+	})
 }

@@ -250,8 +250,8 @@ All core integration tests run offline without external API keys using local `ht
 ### 5.4 Phase 4 Sign-Off Gate Checklist
 
 Phase 4 is officially complete and ready for **Phase 5 (`verify/`, `tui/`, release automation)** only when:
-* [ ] Schema inferrer automatically derives Draft 2020-12 JSON Schemas and host conventions from recorded cassettes.
-* [ ] Cache-miss synthesis scrubs secrets before calling the LLM, validates responses via `santhosh-tekuri/jsonschema/v6`, and persists permanent synthetic cassettes (`source: synthesized`).
-* [ ] Hit 2+ replays synthetically generated endpoints locally in `< 2 ms` with `0` LLM calls.
-* [ ] `mockforge scenario` compiles plain-English edge cases into validated YAML rules executed natively by Phase 3 engines.
-* [ ] All Phase 4 unit tests and `test/e2e/` tests pass with zero warnings under `go test -race ./...`.
+* [x] Schema inferrer automatically derives Draft 2020-12 JSON Schemas and host conventions from recorded cassettes.
+* [x] Cache-miss synthesis scrubs secrets before calling the LLM, validates responses via `santhosh-tekuri/jsonschema/v6`, and persists permanent synthetic cassettes (`source: synthesized`).
+* [x] Hit 2+ replays synthetically generated endpoints locally in `< 2 ms` with `0` LLM calls.
+* [x] `mockforge scenario` compiles plain-English edge cases into validated YAML rules executed natively by Phase 3 engines.
+* [x] All Phase 4 unit tests and `test/e2e/` tests pass with zero warnings under `go test -race ./...`.

@@ -293,10 +293,11 @@ func prepareProxy(
 	}
 
 	interceptor := proxy.NewRecordReplayInterceptor(proxy.PipelineOptions{
-		Mode:          cfg.Mode,
-		FastStream:    fastStream,
-		Strict:        strict,
-		Canonicalizer: canon,
+		Mode:                 cfg.Mode,
+		FastStream:           fastStream,
+		Strict:               strict,
+		OfflineSynthFallback: cfg.Synthesis.OfflineFallback,
+		Canonicalizer:        canon,
 		Scrubber:      scrubber,
 		Store:         st,
 		State:         stateReg,
