@@ -188,6 +188,8 @@ func (s *Synthesizer) assembleContext(ctx context.Context, req SynthesisRequest,
 		for _, hs := range hostSchemas[:limit] {
 			fmt.Fprintf(&b, "- %s %s (%s, samples=%d): %s\n", hs.Method, hs.RouteTemplate, hs.Kind, hs.SampleCount, hs.SchemaJSON)
 		}
+	} else {
+		b.WriteString("\nSchema Sample Count: 0 (no prior recorded traffic for this host; infer from HTTP/JSON envelope and URL/request clues)\n")
 	}
 
 	if errRec, errFound, err := s.store.GetSchemaRecord(ctx, req.Canonical.Host, "*", "*", store.SchemaKindError); err == nil && errFound {

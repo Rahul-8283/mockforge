@@ -26,6 +26,7 @@ import (
 	"github.com/Rahul-8283/mockforge/matcher"
 	"github.com/Rahul-8283/mockforge/redact"
 	"github.com/Rahul-8283/mockforge/store"
+	"github.com/Rahul-8283/mockforge/synth"
 )
 
 func startPipelineProxy(
@@ -447,5 +448,157 @@ func TestPipelineMaxCaptureBytesStreamsWithoutPersisting(t *testing.T) {
 	eventsMu.Unlock()
 	if !sawWarning {
 		t.Fatalf("expected warning TrafficEvent for max_capture_bytes, got %+v", events)
+	}
+}
+
+type stubSynthProvider struct {
+	fn func(ctx context.Context, req synth.GenerateRequest) ([]byte, error)
+}
+
+func (s stubSynthProvider) GenerateJSON(ctx context.Context, req synth.GenerateRequest) ([]byte, error) {
+	return s.fn(ctx, req)
+}
+
+func (s stubSynthProvider) Ping(_ context.Context) error { return nil }
+
+func TestPipelineSynthesisEdgeCases(t *testing.T) {
+	// 1. synthesis.enabled: false (Synthesizer: nil) -> 502 mismatch diagnostic, 0 LLM calls.
+	stDisabled, err := store.Open(store.Options{Dir: t.TempDir(), Format: store.FormatYAML})
+	if err != nil {
+		t.Fatalf("store.Open failed: %v", err)
+	}
+	defer stDisabled.Close()
+
+	_, cliDisabled, stopDisabled := startPipelineProxy(t, "api.brandnew.test", nil, PipelineOptions{
+		Mode:          config.ModeReplay,
+		Canonicalizer: matcher.NewCanonicalizer(matcher.Options{}),
+		Scrubber:      redact.New(),
+		Store:         stDisabled,
+		Synthesizer:   nil,
+	})
+	respDisabled, err := cliDisabled.Get("https://api.brandnew.test/v1/orders")
+	if err != nil {
+		stopDisabled()
+		t.Fatalf("GET disabled failed: %v", err)
+	}
+	bodyDisabled, _ := io.ReadAll(respDisabled.Body)
+	_ = respDisabled.Body.Close()
+	stopDisabled()
+	if respDisabled.StatusCode != http.StatusBadGateway || !strings.Contains(string(bodyDisabled), "no recorded cassette") {
+		t.Fatalf("expected 502 mismatch diagnostic when synthesis disabled, got %d: %s", respDisabled.StatusCode, string(bodyDisabled))
+	}
+
+	// 2. Brand-new host with zero prior traffic -> Hit 1 AI-SYNTH, Hit 2 REPLAY, 1 LLM call total.
+	st, err := store.Open(store.Options{Dir: t.TempDir(), Format: store.FormatYAML})
+	if err != nil {
+		t.Fatalf("store.Open failed: %v", err)
+	}
+	defer st.Close()
+
+	var llmCalls atomic.Int32
+	var capturedPrompt string
+	syn, err := synth.NewSynthesizer(synth.SynthesizerOptions{
+		Store: st,
+		Client: stubSynthProvider{fn: func(_ context.Context, req synth.GenerateRequest) ([]byte, error) {
+			llmCalls.Add(1)
+			capturedPrompt = req.UserPrompt
+			return []byte(`{
+				"status": 201,
+				"headers": {"Content-Type": "application/json"},
+				"body": {"id": "ord_brandnew_1", "status": "created"}
+			}`), nil
+		}},
+	})
+	if err != nil {
+		t.Fatalf("NewSynthesizer failed: %v", err)
+	}
+
+	var (
+		eventsMu sync.Mutex
+		events   []TrafficEvent
+	)
+	sink := EventSinkFunc(func(ev TrafficEvent) {
+		eventsMu.Lock()
+		events = append(events, ev)
+		eventsMu.Unlock()
+	})
+
+	_, cli, stop := startPipelineProxy(t, "api.brandnew.test", nil, PipelineOptions{
+		Mode:          config.ModeReplay,
+		Canonicalizer: matcher.NewCanonicalizer(matcher.Options{}),
+		Scrubber:      redact.New(),
+		Store:         st,
+		Synthesizer:   syn,
+		EventSink:     sink,
+	})
+
+	r1, err := cli.Get("https://api.brandnew.test/v1/orders")
+	if err != nil {
+		stop()
+		t.Fatalf("Hit 1 failed: %v", err)
+	}
+	b1, _ := io.ReadAll(r1.Body)
+	_ = r1.Body.Close()
+	if r1.StatusCode != http.StatusCreated || !strings.Contains(string(b1), "ord_brandnew_1") {
+		stop()
+		t.Fatalf("unexpected Hit 1 response %d: %s", r1.StatusCode, string(b1))
+	}
+
+	r2, err := cli.Get("https://api.brandnew.test/v1/orders")
+	if err != nil {
+		stop()
+		t.Fatalf("Hit 2 failed: %v", err)
+	}
+	b2, _ := io.ReadAll(r2.Body)
+	_ = r2.Body.Close()
+	stop()
+	if r2.StatusCode != http.StatusCreated || !strings.Contains(string(b2), "ord_brandnew_1") {
+		t.Fatalf("unexpected Hit 2 response %d: %s", r2.StatusCode, string(b2))
+	}
+
+	if llmCalls.Load() != 1 {
+		t.Fatalf("expected 1 LLM call across Hit 1 + Hit 2, got %d", llmCalls.Load())
+	}
+	if !strings.Contains(capturedPrompt, "Schema Sample Count: 0") {
+		t.Fatalf("expected low schema sample count marker in prompt, got:\n%s", capturedPrompt)
+	}
+
+	eventsMu.Lock()
+	var disps []Disposition
+	for _, ev := range events {
+		disps = append(disps, ev.Disposition)
+	}
+	eventsMu.Unlock()
+	if len(disps) < 2 || disps[0] != DispositionAISynth || disps[1] != DispositionReplayed {
+		t.Fatalf("expected [AI-SYNTH, REPLAYED], got %v", disps)
+	}
+
+	// 3. Upstream LLM rate-limit (429) -> returns 502 synthesis diagnostic without hanging.
+	synErr, err := synth.NewSynthesizer(synth.SynthesizerOptions{
+		Store: st,
+		Client: stubSynthProvider{fn: func(_ context.Context, _ synth.GenerateRequest) ([]byte, error) {
+			return nil, fmt.Errorf("openai API error (status 429): rate limit exceeded")
+		}},
+	})
+	if err != nil {
+		t.Fatalf("NewSynthesizer failed: %v", err)
+	}
+	_, cliErr, stopErr := startPipelineProxy(t, "api.brandnew.test", nil, PipelineOptions{
+		Mode:          config.ModeReplay,
+		Canonicalizer: matcher.NewCanonicalizer(matcher.Options{}),
+		Scrubber:      redact.New(),
+		Store:         st,
+		Synthesizer:   synErr,
+	})
+	rErr, err := cliErr.Get("https://api.brandnew.test/v1/payments")
+	if err != nil {
+		stopErr()
+		t.Fatalf("GET rate-limited failed: %v", err)
+	}
+	bErr, _ := io.ReadAll(rErr.Body)
+	_ = rErr.Body.Close()
+	stopErr()
+	if rErr.StatusCode != http.StatusBadGateway || !strings.Contains(string(bErr), "429") {
+		t.Fatalf("expected 502 with 429 diagnostic, got %d: %s", rErr.StatusCode, string(bErr))
 	}
 }
