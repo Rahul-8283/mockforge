@@ -11,11 +11,14 @@ import (
 	"time"
 
 	"github.com/Rahul-8283/mockforge/ca"
+	"github.com/Rahul-8283/mockforge/chaos"
 	"github.com/Rahul-8283/mockforge/config"
 	"github.com/Rahul-8283/mockforge/matcher"
 	"github.com/Rahul-8283/mockforge/proxy"
 	"github.com/Rahul-8283/mockforge/redact"
+	"github.com/Rahul-8283/mockforge/state"
 	"github.com/Rahul-8283/mockforge/store"
+	"github.com/Rahul-8283/mockforge/webhook"
 )
 
 const defaultShutdownTimeout = 5 * time.Second
@@ -23,6 +26,7 @@ const defaultShutdownTimeout = 5 * time.Second
 // WrapOptions configures a wrapped proxy + child subprocess session.
 type WrapOptions struct {
 	Config              config.Config
+	ConfigPath          string
 	ConfigDir           string
 	ChildArgs           []string
 	NoTUI               bool
@@ -42,6 +46,7 @@ type WrapOptions struct {
 // ProxyOptions configures a standalone proxy session (e.g., record or replay).
 type ProxyOptions struct {
 	Config            config.Config
+	ConfigPath        string
 	ConfigDir         string
 	NoTUI             bool
 	FastStream        bool
@@ -60,8 +65,13 @@ func RunProxy(ctx context.Context, opts ProxyOptions) error {
 	}
 
 	logOut := resolveLogWriter(opts.LogWriter, nil)
-	srv, st, boundAddr, _, err := prepareProxy(
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+
+	srv, st, whSched, boundAddr, _, err := prepareProxy(
+		watchCtx,
 		opts.Config,
+		opts.ConfigPath,
 		opts.ConfigDir,
 		opts.FastStream,
 		opts.Strict,
@@ -85,15 +95,20 @@ func RunProxy(ctx context.Context, opts ProxyOptions) error {
 	}()
 
 	<-ctx.Done()
+	cancelWatch()
 
 	shutErr := shutdownProxy(srv)
 	serveErr := <-serveErrCh
+	whErr := shutdownWebhooks(whSched)
 	closeErr := st.Close()
 	if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
 		return serveErr
 	}
 	if shutErr != nil {
 		return shutErr
+	}
+	if whErr != nil {
+		return whErr
 	}
 	return closeErr
 }
@@ -106,8 +121,13 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 	}
 
 	logOut := resolveLogWriter(opts.LogWriter, opts.Stderr)
-	srv, st, boundAddr, root, err := prepareProxy(
+	serveCtx, cancelServe := context.WithCancel(context.Background())
+	defer cancelServe()
+
+	srv, st, whSched, boundAddr, root, err := prepareProxy(
+		serveCtx,
 		opts.Config,
+		opts.ConfigPath,
 		opts.ConfigDir,
 		opts.FastStream,
 		false,
@@ -129,12 +149,10 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 	})
 	if err != nil {
 		_ = closeListenerServer(srv)
+		_ = shutdownWebhooks(whSched)
 		_ = st.Close()
 		return 1, fmt.Errorf("build wrapped environment: %w", err)
 	}
-
-	serveCtx, cancelServe := context.WithCancel(context.Background())
-	defer cancelServe()
 
 	serveErrCh := make(chan error, 1)
 	go func() {
@@ -153,6 +171,7 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 	cancelServe()
 	shutErr := shutdownProxy(srv)
 	serveErr := <-serveErrCh
+	whErr := shutdownWebhooks(whSched)
 	closeErr := st.Close()
 
 	if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
@@ -162,6 +181,9 @@ func RunWrap(ctx context.Context, opts WrapOptions) (int, error) {
 	}
 	if shutErr != nil && childErr == nil {
 		childErr = shutErr
+	}
+	if whErr != nil && childErr == nil {
+		childErr = whErr
 	}
 	if closeErr != nil && childErr == nil {
 		childErr = closeErr
@@ -184,7 +206,9 @@ func resolveLogWriter(primary, fallback io.Writer) io.Writer {
 }
 
 func prepareProxy(
+	ctx context.Context,
 	cfg config.Config,
+	configPath string,
 	configDir string,
 	fastStream bool,
 	strict bool,
@@ -192,18 +216,18 @@ func prepareProxy(
 	upstreamTLS *tls.Config,
 	logLevel string,
 	logOut io.Writer,
-) (*proxy.Server, *store.Store, net.Addr, *ca.RootCA, error) {
+) (*proxy.Server, *store.Store, *webhook.Scheduler, net.Addr, *ca.RootCA, error) {
 	root, err := ca.LoadRootCA(configDir)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("Root CA not ready (%w); run `mockforge init` first", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("Root CA not ready (%w); run `mockforge init` first", err)
 	}
 	if _, _, err := ca.EnsureBundle(root, systemRootsPEM); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("refresh merged CA bundle: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("refresh merged CA bundle: %w", err)
 	}
 
 	minter, err := ca.NewLeafMinter(root, ca.LeafMinterOptions{})
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("initialize leaf cert minter: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("initialize leaf cert minter: %w", err)
 	}
 
 	st, err := store.Open(store.Options{
@@ -212,12 +236,35 @@ func prepareProxy(
 		MaxCaptureBytes: cfg.Storage.MaxCaptureBytes,
 	})
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("initialize cassette store: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("initialize cassette store: %w", err)
 	}
 
 	sink := newConsoleSink(logOut, logLevel)
 	canon := matcher.NewFromConfig(cfg.Matching)
 	scrubber := redact.New()
+
+	var stateReg *state.Registry
+	if len(cfg.State.Resources) > 0 {
+		stateReg = state.NewRegistry(cfg.State.Resources)
+	}
+
+	var whSched *webhook.Scheduler
+	if cfg.Webhooks.TargetBaseURL != "" && len(cfg.Webhooks.Rules) > 0 {
+		whSched = webhook.NewScheduler(ctx, webhook.Options{
+			TargetBaseURL: cfg.Webhooks.TargetBaseURL,
+			Secrets:       cfg.Webhooks.Secrets,
+			Rules:         convertWebhookRules(cfg.Webhooks.Rules),
+			EventSink:     sink,
+		})
+	}
+
+	chaosEng := chaos.NewEngine(cfg.Chaos.Rules)
+	if cfg.Chaos.HotReload && configPath != "" {
+		go chaosEng.WatchFile(ctx, configPath, 200*time.Millisecond, func(msg string) {
+			fmt.Fprintln(logOut, msg)
+		})
+	}
+
 	interceptor := proxy.NewRecordReplayInterceptor(proxy.PipelineOptions{
 		Mode:          cfg.Mode,
 		FastStream:    fastStream,
@@ -225,6 +272,9 @@ func prepareProxy(
 		Canonicalizer: canon,
 		Scrubber:      scrubber,
 		Store:         st,
+		State:         stateReg,
+		Webhooks:      whSched,
+		Chaos:         chaosEng,
 		EventSink:     sink,
 	})
 
@@ -237,16 +287,45 @@ func prepareProxy(
 		Interceptor:       interceptor,
 	})
 	if err != nil {
+		_ = shutdownWebhooks(whSched)
 		_ = st.Close()
-		return nil, nil, nil, nil, fmt.Errorf("create proxy server: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("create proxy server: %w", err)
 	}
 
 	boundAddr, err := srv.Listen()
 	if err != nil {
+		_ = shutdownWebhooks(whSched)
 		_ = st.Close()
-		return nil, nil, nil, nil, fmt.Errorf("%w (try passing --port <free_port>)", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("%w (try passing --port <free_port>)", err)
 	}
-	return srv, st, boundAddr, root, nil
+	return srv, st, whSched, boundAddr, root, nil
+}
+
+func convertWebhookRules(in []config.WebhookRule) []webhook.EventRule {
+	out := make([]webhook.EventRule, 0, len(in))
+	for _, r := range in {
+		out = append(out, webhook.EventRule{
+			Event:            r.Event,
+			Provider:         r.Provider,
+			Path:             r.Path,
+			HeaderName:       r.HeaderName,
+			DelayMS:          r.DelayMS,
+			JitterMS:         r.JitterMS,
+			Duplicate:        r.Duplicate,
+			DuplicateCount:   r.DuplicateCount,
+			DuplicateDelayMS: r.DuplicateDelayMS,
+		})
+	}
+	return out
+}
+
+func shutdownWebhooks(wh *webhook.Scheduler) error {
+	if wh == nil {
+		return nil
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+	defer cancel()
+	return wh.Shutdown(shutCtx)
 }
 
 func shutdownProxy(srv *proxy.Server) error {

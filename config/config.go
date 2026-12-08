@@ -7,7 +7,9 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/Rahul-8283/mockforge/state"
 	"gopkg.in/yaml.v3"
 )
 
@@ -27,6 +29,7 @@ type Config struct {
 	Proxy     ProxyConfig     `yaml:"proxy"`
 	Storage   StorageConfig   `yaml:"storage"`
 	Matching  MatchingConfig  `yaml:"matching"`
+	State     StateConfig     `yaml:"state,omitempty"`
 	Webhooks  WebhooksConfig  `yaml:"webhooks"`
 	Chaos     ChaosConfig     `yaml:"chaos"`
 	Synthesis SynthesisConfig `yaml:"synthesis"`
@@ -54,10 +57,29 @@ type MatchingConfig struct {
 	RouteTemplates    []string `yaml:"route_templates"`
 }
 
+// StateConfig configures in-memory stateful resource tracking.
+type StateConfig struct {
+	Resources []state.ResourceConfig `yaml:"resources,omitempty"`
+}
+
+// WebhookRule configures an asynchronous webhook callback and optional chaos modifiers.
+type WebhookRule struct {
+	Event            string `yaml:"event"`
+	Provider         string `yaml:"provider"`
+	Path             string `yaml:"path"`
+	HeaderName       string `yaml:"header_name,omitempty"`
+	DelayMS          int    `yaml:"delay_ms,omitempty"`
+	JitterMS         int    `yaml:"jitter_ms,omitempty"`
+	Duplicate        bool   `yaml:"duplicate,omitempty"`
+	DuplicateCount   int    `yaml:"duplicate_count,omitempty"`
+	DuplicateDelayMS int    `yaml:"duplicate_delay_ms,omitempty"`
+}
+
 // WebhooksConfig configures async local webhook delivery targets and signing secrets.
 type WebhooksConfig struct {
 	TargetBaseURL string            `yaml:"target_base_url"`
 	Secrets       map[string]string `yaml:"secrets"`
+	Rules         []WebhookRule     `yaml:"rules,omitempty"`
 }
 
 // ChaosConfig configures fault injection rules and live hot-reloading.
@@ -78,6 +100,8 @@ type ChaosRule struct {
 	FailHeaders     map[string]string `yaml:"fail_headers"`
 	SSEDropAtChunk  int               `yaml:"sse_drop_at_chunk"`
 	TCPResetMidBody bool              `yaml:"tcp_reset_mid_body"`
+	MalformedJSON   bool              `yaml:"malformed_json,omitempty"`
+	CounterScope    string            `yaml:"counter_scope,omitempty"`
 }
 
 // SynthesisConfig configures AI cache-miss synthesis and scenario compilation.
@@ -222,6 +246,20 @@ func (c Config) Validate() error {
 	}
 	if c.Synthesis.Enabled && !slices.Contains([]string{"gemini", "claude", "openai"}, c.Synthesis.Provider) {
 		return fmt.Errorf("invalid synthesis.provider %q", c.Synthesis.Provider)
+	}
+	for i, r := range c.Chaos.Rules {
+		if r.Enabled && strings.TrimSpace(r.Match) == "" {
+			return fmt.Errorf("chaos.rules[%d].match must not be empty when enabled", i)
+		}
+		if r.LatencyMS < 0 || r.JitterMS < 0 || r.FailAttempts < 0 || r.SSEDropAtChunk < 0 {
+			return fmt.Errorf("chaos.rules[%d] delays, attempts, and chunk indexes must be >= 0", i)
+		}
+		if r.FailStatus != 0 && (r.FailStatus < 100 || r.FailStatus > 599) {
+			return fmt.Errorf("chaos.rules[%d].fail_status %d out of range (100..599)", i, r.FailStatus)
+		}
+		if r.CounterScope != "" && !slices.Contains([]string{"route", "rule", "instance"}, r.CounterScope) {
+			return fmt.Errorf("chaos.rules[%d].counter_scope %q invalid (expected route|rule|instance)", i, r.CounterScope)
+		}
 	}
 	return nil
 }

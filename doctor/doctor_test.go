@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Rahul-8283/mockforge/ca"
+	"github.com/Rahul-8283/mockforge/config"
 	"github.com/Rahul-8283/mockforge/store"
 )
 
@@ -328,5 +329,72 @@ func TestDoctorSQLiteIndexAndCassetteHygiene(t *testing.T) {
 	}
 	if c := findCheck(t, dirtyRep, "DOC-09"); c.Status != StatusWarn {
 		t.Errorf("expected DOC-09 WARN on unredacted cassette, got %s (%s)", c.Status, c.Message)
+	}
+}
+
+func TestDoctorDOC10WebhookAndChaosReadiness(t *testing.T) {
+	caDir := t.TempDir()
+	if _, err := ca.EnsureRootCA(ca.EnsureOptions{
+		ConfigDir:      caDir,
+		SystemRootsPEM: fixtureRootsPEM(t, 12),
+	}); err != nil {
+		t.Fatalf("EnsureRootCA failed: %v", err)
+	}
+
+	// 1. Valid webhook URL + empty referenced secret -> WARN
+	warnCfgPath := filepath.Join(t.TempDir(), "warn.yaml")
+	warnYAML := `version: 1
+mode: replay
+proxy:
+  listen: 127.0.0.1:0
+storage:
+  dir: ` + t.TempDir() + `
+webhooks:
+  target_base_url: http://localhost:3000
+  secrets:
+    razorpay: ${MISSING_RZP_SECRET}
+  rules:
+    - event: payment.captured
+      provider: razorpay
+      path: /webhooks/razorpay
+`
+	if err := os.WriteFile(warnCfgPath, []byte(warnYAML), 0o600); err != nil {
+		t.Fatalf("write warn config: %v", err)
+	}
+	warnRep := Run(Options{
+		ConfigPath:     warnCfgPath,
+		ExplicitConfig: true,
+		ConfigDir:      caDir,
+		LookupEnv:      func(string) (string, bool) { return "", false },
+		GOOS:           "windows",
+	})
+	if c := findCheck(t, warnRep, "DOC-10"); c.Status != StatusWarn {
+		t.Errorf("expected DOC-10 WARN on empty webhook secret, got %s (%s)", c.Status, c.Message)
+	}
+
+	// 2. Malformed webhook URL -> FAIL
+	badURLPath := filepath.Join(t.TempDir(), "badurl.yaml")
+	badURLYAML := "version: 1\nmode: replay\nproxy:\n  listen: 127.0.0.1:0\nstorage:\n  dir: " + t.TempDir() + "\nwebhooks:\n  target_base_url: ftp://not-http\n"
+	if err := os.WriteFile(badURLPath, []byte(badURLYAML), 0o600); err != nil {
+		t.Fatalf("write badurl config: %v", err)
+	}
+	badURLRep := Run(Options{
+		ConfigPath:     badURLPath,
+		ExplicitConfig: true,
+		ConfigDir:      caDir,
+		LookupEnv:      func(string) (string, bool) { return "", false },
+		GOOS:           "windows",
+	})
+	if c := findCheck(t, badURLRep, "DOC-10"); c.Status != StatusFail {
+		t.Errorf("expected DOC-10 FAIL on invalid webhook URL, got %s (%s)", c.Status, c.Message)
+	}
+
+	// 3. Invalid chaos rule fields -> FAIL
+	badChaosCfg := config.Default()
+	badChaosCfg.Chaos.Rules = []config.ChaosRule{
+		{Name: "bad", Enabled: true, Match: "", FailStatus: 999, LatencyMS: -5},
+	}
+	if c := checkWebhookAndChaosReadiness(badChaosCfg); c.Status != StatusFail {
+		t.Errorf("expected DOC-10 FAIL on invalid chaos rule fields, got %s (%s)", c.Status, c.Message)
 	}
 }
