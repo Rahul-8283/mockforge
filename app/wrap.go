@@ -298,13 +298,13 @@ func prepareProxy(
 		Strict:               strict,
 		OfflineSynthFallback: cfg.Synthesis.OfflineFallback,
 		Canonicalizer:        canon,
-		Scrubber:      scrubber,
-		Store:         st,
-		State:         stateReg,
-		Webhooks:      whSched,
-		Chaos:         chaosEng,
-		Synthesizer:   synthesizer,
-		EventSink:     sink,
+		Scrubber:             scrubber,
+		Store:                st,
+		State:                stateReg,
+		Webhooks:             whSched,
+		Chaos:                chaosEng,
+		Synthesizer:          synthesizer,
+		EventSink:            sink,
 	})
 
 	srv, err := proxy.NewServer(proxy.Options{

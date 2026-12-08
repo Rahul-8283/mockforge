@@ -36,13 +36,13 @@ type PipelineOptions struct {
 	Strict               bool
 	OfflineSynthFallback bool
 	Canonicalizer        *matcher.Canonicalizer
-	Scrubber      *redact.Scrubber
-	Store         *store.Store
-	State         *state.Registry
-	Webhooks      WebhookScheduler
-	Chaos         *chaos.Engine
-	Synthesizer   ResponseSynthesizer
-	EventSink     EventSink
+	Scrubber             *redact.Scrubber
+	Store                *store.Store
+	State                *state.Registry
+	Webhooks             WebhookScheduler
+	Chaos                *chaos.Engine
+	Synthesizer          ResponseSynthesizer
+	EventSink            EventSink
 }
 
 // NewRecordReplayInterceptor returns an Options.Interceptor middleware that performs
