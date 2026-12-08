@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"syscall"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/Rahul-8283/mockforge/ca"
 	"github.com/Rahul-8283/mockforge/config"
 	"github.com/Rahul-8283/mockforge/doctor"
+	"github.com/Rahul-8283/mockforge/synth"
 	"github.com/spf13/cobra"
 )
 
@@ -91,7 +93,7 @@ func newRootCmd() *cobra.Command {
 		newWrapCmd(opts),
 		newRecordCmd(opts),
 		newReplayCmd(opts),
-		stubCmd("scenario", "Compile natural-language fault scenario into YAML rules", "Phase 4"),
+		newScenarioCmd(opts),
 		stubCmd("verify", "Check recorded cassettes for live upstream schema drift", "Phase 5"),
 	)
 
@@ -371,6 +373,87 @@ func newDoctorCmd(opts *rootOptions) *cobra.Command {
 
 	cmd.Flags().StringVar(&configDir, "config-dir", "", "override directory for Root CA and merged CA bundle")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "emit machine-readable JSON diagnostics")
+	return cmd
+}
+
+func newScenarioCmd(opts *rootOptions) *cobra.Command {
+	var (
+		provider string
+		apply    bool
+		outPath  string
+	)
+
+	cmd := &cobra.Command{
+		Use:           "scenario <description>",
+		Short:         "Compile a plain-English fault/webhook scenario into validated YAML rules",
+		Args:          cobra.ExactArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, _, err := loadAndOverrideConfig(cmd, opts)
+			if err != nil {
+				return err
+			}
+
+			selectedProvider := cfg.Synthesis.Provider
+			if provider != "" {
+				selectedProvider = provider
+			}
+
+			cli, err := synth.NewHTTPClient(synth.ClientOptions{
+				Provider: selectedProvider,
+				Model:    cfg.Synthesis.Model,
+				BaseURL:  os.Getenv("MOCKFORGE_LLM_BASE_URL"),
+			})
+			if err != nil {
+				return err
+			}
+			compiler, err := synth.NewScenarioCompiler(cli, nil)
+			if err != nil {
+				return err
+			}
+
+			schemasDir := filepath.Join(cfg.Storage.Dir, "schemas")
+			compiled, err := compiler.Compile(cmd.Context(), synth.CompileRequest{
+				Prompt:     args[0],
+				Config:     cfg,
+				SchemasDir: schemasDir,
+			})
+			if err != nil {
+				return err
+			}
+
+			for _, w := range compiled.Warnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
+			}
+
+			if outPath != "" {
+				if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+					return fmt.Errorf("create output dir: %w", err)
+				}
+				if err := os.WriteFile(outPath, compiled.YAMLBytes, 0o644); err != nil {
+					return fmt.Errorf("write scenario file %q: %w", outPath, err)
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Wrote compiled scenario to %s\n", outPath)
+			}
+
+			if apply {
+				if err := synth.ApplyScenarioToConfigFile(opts.cfgPath, compiled); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Applied compiled scenario rules to %s\n", opts.cfgPath)
+			}
+
+			if outPath == "" && !apply {
+				_, _ = cmd.OutOrStdout().Write(compiled.YAMLBytes)
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&provider, "provider", "", "override LLM provider (gemini|claude|openai)")
+	cmd.Flags().BoolVar(&apply, "apply", false, "safely merge compiled rules into mockforge.yaml")
+	cmd.Flags().StringVar(&outPath, "out", "", "write compiled scenario YAML to a dedicated file")
 	return cmd
 }
 

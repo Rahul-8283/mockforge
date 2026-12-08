@@ -64,15 +64,15 @@ type StateConfig struct {
 
 // WebhookRule configures an asynchronous webhook callback and optional chaos modifiers.
 type WebhookRule struct {
-	Event            string `yaml:"event"`
-	Provider         string `yaml:"provider"`
-	Path             string `yaml:"path"`
-	HeaderName       string `yaml:"header_name,omitempty"`
-	DelayMS          int    `yaml:"delay_ms,omitempty"`
-	JitterMS         int    `yaml:"jitter_ms,omitempty"`
-	Duplicate        bool   `yaml:"duplicate,omitempty"`
-	DuplicateCount   int    `yaml:"duplicate_count,omitempty"`
-	DuplicateDelayMS int    `yaml:"duplicate_delay_ms,omitempty"`
+	Event            string `yaml:"event" json:"event"`
+	Provider         string `yaml:"provider" json:"provider"`
+	Path             string `yaml:"path" json:"path"`
+	HeaderName       string `yaml:"header_name,omitempty" json:"header_name,omitempty"`
+	DelayMS          int    `yaml:"delay_ms,omitempty" json:"delay_ms,omitempty"`
+	JitterMS         int    `yaml:"jitter_ms,omitempty" json:"jitter_ms,omitempty"`
+	Duplicate        bool   `yaml:"duplicate,omitempty" json:"duplicate,omitempty"`
+	DuplicateCount   int    `yaml:"duplicate_count,omitempty" json:"duplicate_count,omitempty"`
+	DuplicateDelayMS int    `yaml:"duplicate_delay_ms,omitempty" json:"duplicate_delay_ms,omitempty"`
 }
 
 // WebhooksConfig configures async local webhook delivery targets and signing secrets.
@@ -90,18 +90,18 @@ type ChaosConfig struct {
 
 // ChaosRule defines fault behavior for matching routes.
 type ChaosRule struct {
-	Name            string            `yaml:"name"`
-	Enabled         bool              `yaml:"enabled"`
-	Match           string            `yaml:"match"`
-	LatencyMS       int               `yaml:"latency_ms"`
-	JitterMS        int               `yaml:"jitter_ms"`
-	FailAttempts    int               `yaml:"fail_attempts"`
-	FailStatus      int               `yaml:"fail_status"`
-	FailHeaders     map[string]string `yaml:"fail_headers"`
-	SSEDropAtChunk  int               `yaml:"sse_drop_at_chunk"`
-	TCPResetMidBody bool              `yaml:"tcp_reset_mid_body"`
-	MalformedJSON   bool              `yaml:"malformed_json,omitempty"`
-	CounterScope    string            `yaml:"counter_scope,omitempty"`
+	Name            string            `yaml:"name" json:"name"`
+	Enabled         bool              `yaml:"enabled" json:"enabled"`
+	Match           string            `yaml:"match" json:"match"`
+	LatencyMS       int               `yaml:"latency_ms" json:"latency_ms,omitempty"`
+	JitterMS        int               `yaml:"jitter_ms" json:"jitter_ms,omitempty"`
+	FailAttempts    int               `yaml:"fail_attempts" json:"fail_attempts,omitempty"`
+	FailStatus      int               `yaml:"fail_status" json:"fail_status,omitempty"`
+	FailHeaders     map[string]string `yaml:"fail_headers" json:"fail_headers,omitempty"`
+	SSEDropAtChunk  int               `yaml:"sse_drop_at_chunk" json:"sse_drop_at_chunk,omitempty"`
+	TCPResetMidBody bool              `yaml:"tcp_reset_mid_body" json:"tcp_reset_mid_body,omitempty"`
+	MalformedJSON   bool              `yaml:"malformed_json,omitempty" json:"malformed_json,omitempty"`
+	CounterScope    string            `yaml:"counter_scope,omitempty" json:"counter_scope,omitempty"`
 }
 
 // SynthesisConfig configures AI cache-miss synthesis and scenario compilation.
