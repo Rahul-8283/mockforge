@@ -339,6 +339,7 @@ func newDoctorCmd(opts *rootOptions) *cobra.Command {
 	var (
 		configDir  string
 		jsonOutput bool
+		checkLLM   bool
 	)
 
 	cmd := &cobra.Command{
@@ -352,6 +353,7 @@ func newDoctorCmd(opts *rootOptions) *cobra.Command {
 				ConfigDir:      configDir,
 				ModeOverride:   opts.mode,
 				PortOverride:   opts.port,
+				CheckLLM:       checkLLM,
 			})
 
 			if jsonOutput {
@@ -373,6 +375,7 @@ func newDoctorCmd(opts *rootOptions) *cobra.Command {
 
 	cmd.Flags().StringVar(&configDir, "config-dir", "", "override directory for Root CA and merged CA bundle")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "emit machine-readable JSON diagnostics")
+	cmd.Flags().BoolVar(&checkLLM, "check-llm", false, "ping the configured synthesis LLM provider directly")
 	return cmd
 }
 

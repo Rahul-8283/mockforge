@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/Rahul-8283/mockforge/config"
 	"github.com/Rahul-8283/mockforge/redact"
 	"github.com/Rahul-8283/mockforge/store"
+	"github.com/Rahul-8283/mockforge/synth"
 	_ "modernc.org/sqlite"
 )
 
@@ -64,9 +66,11 @@ type Options struct {
 	LookupEnv      func(string) (string, bool)
 	GOOS           string
 	Now            func() time.Time
+	CheckLLM       bool
+	LLMBaseURL     string
 }
 
-// Run executes checks DOC-01 through DOC-10 and returns a structured Report.
+// Run executes checks DOC-01 through DOC-11 and returns a structured Report.
 func Run(opts Options) Report {
 	lookupEnv := opts.LookupEnv
 	if lookupEnv == nil {
@@ -96,6 +100,7 @@ func Run(opts Options) Report {
 	checks = append(checks, checkSQLiteIndex(cfg.Storage.Dir))
 	checks = append(checks, checkCassetteHygiene(cfg.Storage.Dir))
 	checks = append(checks, checkWebhookAndChaosReadiness(cfg))
+	checks = append(checks, checkAISynthesisReadiness(cfg, opts, lookupEnv))
 
 	var rep Report
 	rep.Checks = checks
@@ -643,6 +648,92 @@ func checkWebhookAndChaosReadiness(cfg config.Config) CheckResult {
 		Target:  "Webhook & Chaos Readiness",
 		Status:  StatusPass,
 		Message: "Webhook target URL, signing secrets, and chaos rules are valid",
+	}
+}
+
+func checkAISynthesisReadiness(cfg config.Config, opts Options, lookupEnv func(string) (string, bool)) CheckResult {
+	if !cfg.Synthesis.Enabled {
+		return CheckResult{
+			ID:      "DOC-11",
+			Target:  "AI Synthesis Readiness",
+			Status:  StatusPass,
+			Message: "disabled (synthesis.enabled: false)",
+		}
+	}
+
+	provider := strings.ToLower(strings.TrimSpace(cfg.Synthesis.Provider))
+	if provider == "" {
+		provider = synth.ProviderGemini
+	}
+	envVar, ok := synth.ProviderEnvVars[provider]
+	if !ok {
+		return CheckResult{
+			ID:          "DOC-11",
+			Target:      "AI Synthesis Readiness",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("unsupported synthesis.provider %q", cfg.Synthesis.Provider),
+			Remediation: "Set synthesis.provider to gemini, claude, or openai.",
+		}
+	}
+
+	apiKey, found := lookupEnv(envVar)
+	if !found || strings.TrimSpace(apiKey) == "" {
+		return CheckResult{
+			ID:          "DOC-11",
+			Target:      "AI Synthesis Readiness",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("synthesis enabled (provider=%s) but %s is not set", provider, envVar),
+			Remediation: fmt.Sprintf("Export %s in your environment before running AI synthesis.", envVar),
+		}
+	}
+
+	if opts.CheckLLM {
+		baseURL := strings.TrimSpace(opts.LLMBaseURL)
+		if baseURL == "" {
+			if envBase, ok := lookupEnv("MOCKFORGE_LLM_BASE_URL"); ok {
+				baseURL = envBase
+			}
+		}
+		cli, err := synth.NewHTTPClient(synth.ClientOptions{
+			Provider: provider,
+			Model:    cfg.Synthesis.Model,
+			APIKey:   apiKey,
+			BaseURL:  baseURL,
+			Timeout:  10 * time.Second,
+		})
+		if err != nil {
+			return CheckResult{
+				ID:          "DOC-11",
+				Target:      "AI Synthesis Readiness",
+				Status:      StatusFail,
+				Message:     err.Error(),
+				Remediation: "Verify synthesis.provider and API key configuration.",
+			}
+		}
+		pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := cli.Ping(pingCtx); err != nil {
+			return CheckResult{
+				ID:          "DOC-11",
+				Target:      "AI Synthesis Readiness",
+				Status:      StatusFail,
+				Message:     fmt.Sprintf("LLM ping failed for %s: %v", provider, err),
+				Remediation: fmt.Sprintf("Verify network reachability and %s validity.", envVar),
+			}
+		}
+		return CheckResult{
+			ID:      "DOC-11",
+			Target:  "AI Synthesis Readiness",
+			Status:  StatusPass,
+			Message: fmt.Sprintf("LLM provider %s reachable and %s verified", provider, envVar),
+		}
+	}
+
+	return CheckResult{
+		ID:      "DOC-11",
+		Target:  "AI Synthesis Readiness",
+		Status:  StatusPass,
+		Message: fmt.Sprintf("enabled (provider=%s, %s set)", provider, envVar),
 	}
 }
 
