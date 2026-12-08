@@ -16,6 +16,7 @@ import (
 	"github.com/Rahul-8283/mockforge/redact"
 	"github.com/Rahul-8283/mockforge/state"
 	"github.com/Rahul-8283/mockforge/store"
+	"github.com/Rahul-8283/mockforge/synth"
 )
 
 // WebhookScheduler schedules asynchronous local webhook callbacks for lifecycle events.
@@ -23,7 +24,12 @@ type WebhookScheduler interface {
 	Schedule(event string, entity *state.Entity)
 }
 
-// PipelineOptions configures the record, scrub, replay, state, webhook, and chaos middleware.
+// ResponseSynthesizer generates schema-validated synthetic cassettes on cache misses.
+type ResponseSynthesizer interface {
+	Synthesize(ctx context.Context, req synth.SynthesisRequest) (*store.Cassette, error)
+}
+
+// PipelineOptions configures the record, scrub, replay, state, webhook, chaos, and synthesis middleware.
 type PipelineOptions struct {
 	Mode          config.Mode
 	FastStream    bool
@@ -34,6 +40,7 @@ type PipelineOptions struct {
 	State         *state.Registry
 	Webhooks      WebhookScheduler
 	Chaos         *chaos.Engine
+	Synthesizer   ResponseSynthesizer
 	EventSink     EventSink
 }
 
@@ -167,6 +174,45 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 					}
 				}
 				if mode == config.ModeReplay {
+					if opts.Synthesizer != nil && !opts.Strict {
+						rawQuery := ""
+						if r.URL != nil {
+							rawQuery = r.URL.RawQuery
+						}
+						synthCassette, synthErr := opts.Synthesizer.Synthesize(r.Context(), synth.SynthesisRequest{
+							Canonical:  cr,
+							RawHeaders: r.Header,
+							RawQuery:   rawQuery,
+							RawBody:    reqBody,
+						})
+						if synthErr != nil {
+							http.Error(w, "synthesis failed: "+synthErr.Error(), http.StatusBadGateway)
+							sink.Emit(TrafficEvent{
+								Timestamp:    time.Now().UTC(),
+								Protocol:     r.Proto,
+								Host:         cr.Host,
+								Method:       cr.Method,
+								Path:         cr.RawPath,
+								Status:       http.StatusBadGateway,
+								LatencyMS:    time.Since(start).Milliseconds(),
+								Disposition:  DispositionError,
+								ErrorSummary: "synthesis failed: " + synthErr.Error(),
+							})
+							return
+						}
+						status, _ := serveReplay(w, r, synthCassette, opts.FastStream, chaos.Decision{})
+						sink.Emit(TrafficEvent{
+							Timestamp:   time.Now().UTC(),
+							Protocol:    r.Proto,
+							Host:        cr.Host,
+							Method:      cr.Method,
+							Path:        cr.RawPath,
+							Status:      status,
+							LatencyMS:   time.Since(start).Milliseconds(),
+							Disposition: DispositionAISynth,
+						})
+						return
+					}
 					serveReplayMiss(w, r, canon, cr, opts.Store, sink, opts.Strict, start)
 					return
 				}

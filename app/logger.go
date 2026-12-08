@@ -78,6 +78,7 @@ func shouldLogEvent(level string, ev proxy.TrafficEvent) bool {
 		return disp == proxy.DispositionForwarded ||
 			disp == proxy.DispositionRecorded ||
 			disp == proxy.DispositionReplayed ||
+			disp == proxy.DispositionAISynth ||
 			disp == proxy.DispositionChaos ||
 			disp == proxy.DispositionWebhookSent ||
 			disp == proxy.DispositionWebhookDuplicate ||
@@ -91,6 +92,7 @@ func shouldLogEvent(level string, ev proxy.TrafficEvent) bool {
 		return disp == proxy.DispositionForwarded ||
 			disp == proxy.DispositionRecorded ||
 			disp == proxy.DispositionReplayed ||
+			disp == proxy.DispositionAISynth ||
 			disp == proxy.DispositionChaos ||
 			disp == proxy.DispositionWebhookSent ||
 			disp == proxy.DispositionWebhookDuplicate ||
