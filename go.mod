@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/hashicorp/golang-lru/v2 v2.0.7
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0

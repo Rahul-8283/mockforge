@@ -18,6 +18,7 @@ import (
 	"github.com/Rahul-8283/mockforge/redact"
 	"github.com/Rahul-8283/mockforge/state"
 	"github.com/Rahul-8283/mockforge/store"
+	"github.com/Rahul-8283/mockforge/synth"
 	"github.com/Rahul-8283/mockforge/webhook"
 )
 
@@ -238,6 +239,7 @@ func prepareProxy(
 	if err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("initialize cassette store: %w", err)
 	}
+	synth.NewInferrer(st).Attach(st)
 
 	sink := newConsoleSink(logOut, logLevel)
 	canon := matcher.NewFromConfig(cfg.Matching)
@@ -265,17 +267,44 @@ func prepareProxy(
 		})
 	}
 
+	var synthesizer proxy.ResponseSynthesizer
+	if cfg.Synthesis.Enabled {
+		llmCli, err := synth.NewHTTPClient(synth.ClientOptions{
+			Provider: cfg.Synthesis.Provider,
+			Model:    cfg.Synthesis.Model,
+			Scrubber: scrubber,
+		})
+		if err != nil {
+			_ = shutdownWebhooks(whSched)
+			_ = st.Close()
+			return nil, nil, nil, nil, nil, fmt.Errorf("initialize synthesis client: %w", err)
+		}
+		synthesizer, err = synth.NewSynthesizer(synth.SynthesizerOptions{
+			Client:           llmCli,
+			Store:            st,
+			Scrubber:         scrubber,
+			MaxRepairRetries: cfg.Synthesis.MaxRepairRetries,
+		})
+		if err != nil {
+			_ = shutdownWebhooks(whSched)
+			_ = st.Close()
+			return nil, nil, nil, nil, nil, fmt.Errorf("initialize synthesizer: %w", err)
+		}
+	}
+
 	interceptor := proxy.NewRecordReplayInterceptor(proxy.PipelineOptions{
-		Mode:          cfg.Mode,
-		FastStream:    fastStream,
-		Strict:        strict,
-		Canonicalizer: canon,
-		Scrubber:      scrubber,
-		Store:         st,
-		State:         stateReg,
-		Webhooks:      whSched,
-		Chaos:         chaosEng,
-		EventSink:     sink,
+		Mode:                 cfg.Mode,
+		FastStream:           fastStream,
+		Strict:               strict,
+		OfflineSynthFallback: cfg.Synthesis.OfflineFallback,
+		Canonicalizer:        canon,
+		Scrubber:             scrubber,
+		Store:                st,
+		State:                stateReg,
+		Webhooks:             whSched,
+		Chaos:                chaosEng,
+		Synthesizer:          synthesizer,
+		EventSink:            sink,
 	})
 
 	srv, err := proxy.NewServer(proxy.Options{

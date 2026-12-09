@@ -65,6 +65,17 @@ CREATE TABLE IF NOT EXISTS cassettes (
 );
 CREATE INDEX IF NOT EXISTS idx_cassettes_route
 	ON cassettes(host, method, route_template);
+CREATE TABLE IF NOT EXISTS schemas (
+	host           TEXT NOT NULL,
+	method         TEXT NOT NULL,
+	route_template TEXT NOT NULL,
+	kind           TEXT NOT NULL,
+	sample_count   INTEGER NOT NULL DEFAULT 0,
+	schema_json    TEXT NOT NULL,
+	updated_at     TEXT NOT NULL,
+	PRIMARY KEY (host, method, route_template, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_schemas_host ON schemas(host);
 `
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
@@ -231,6 +242,119 @@ ORDER BY recorded_at DESC;
 		return nil, fmt.Errorf("iterate route candidates: %w", err)
 	}
 	return recs, nil
+}
+
+func (idx *sqliteIndex) ListAll(ctx context.Context) ([]IndexRecord, error) {
+	const q = `
+SELECT fingerprint, host, method, route_template, path, file_path, format, status, streaming, scrubbed, recorded_at
+FROM cassettes
+ORDER BY recorded_at ASC;
+`
+	rows, err := idx.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("list all cassettes: %w", err)
+	}
+	defer rows.Close()
+
+	var recs []IndexRecord
+	for rows.Next() {
+		var rec IndexRecord
+		var streamingInt, scrubbedInt int
+		if err := rows.Scan(
+			&rec.Fingerprint,
+			&rec.Host,
+			&rec.Method,
+			&rec.RouteTemplate,
+			&rec.Path,
+			&rec.FilePath,
+			&rec.Format,
+			&rec.Status,
+			&streamingInt,
+			&scrubbedInt,
+			&rec.RecordedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan cassette record: %w", err)
+		}
+		rec.Streaming = streamingInt != 0
+		rec.Scrubbed = scrubbedInt != 0
+		recs = append(recs, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate cassette records: %w", err)
+	}
+	return recs, nil
+}
+
+func (idx *sqliteIndex) UpsertSchema(ctx context.Context, rec SchemaRecord) error {
+	const q = `
+INSERT INTO schemas (host, method, route_template, kind, sample_count, schema_json, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(host, method, route_template, kind) DO UPDATE SET
+	sample_count = excluded.sample_count,
+	schema_json  = excluded.schema_json,
+	updated_at   = excluded.updated_at;
+`
+	if _, err := idx.db.ExecContext(ctx, q,
+		rec.Host, rec.Method, rec.RouteTemplate, rec.Kind, rec.SampleCount, rec.SchemaJSON, rec.UpdatedAt,
+	); err != nil {
+		return fmt.Errorf("upsert schema (%s %s %s %s): %w", rec.Host, rec.Method, rec.RouteTemplate, rec.Kind, err)
+	}
+	return nil
+}
+
+func (idx *sqliteIndex) GetSchema(ctx context.Context, host, method, routeTemplate, kind string) (SchemaRecord, bool, error) {
+	const q = `
+SELECT host, method, route_template, kind, sample_count, schema_json, updated_at
+FROM schemas
+WHERE host = ? AND method = ? AND route_template = ? AND kind = ?;
+`
+	var rec SchemaRecord
+	err := idx.db.QueryRowContext(ctx, q, host, method, routeTemplate, kind).Scan(
+		&rec.Host, &rec.Method, &rec.RouteTemplate, &rec.Kind, &rec.SampleCount, &rec.SchemaJSON, &rec.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SchemaRecord{}, false, nil
+	}
+	if err != nil {
+		return SchemaRecord{}, false, fmt.Errorf("get schema: %w", err)
+	}
+	return rec, true, nil
+}
+
+func (idx *sqliteIndex) ListHostSchemas(ctx context.Context, host string) ([]SchemaRecord, error) {
+	const q = `
+SELECT host, method, route_template, kind, sample_count, schema_json, updated_at
+FROM schemas
+WHERE host = ?
+ORDER BY method ASC, route_template ASC, kind ASC;
+`
+	rows, err := idx.db.QueryContext(ctx, q, host)
+	if err != nil {
+		return nil, fmt.Errorf("list host schemas: %w", err)
+	}
+	defer rows.Close()
+
+	var out []SchemaRecord
+	for rows.Next() {
+		var rec SchemaRecord
+		if err := rows.Scan(
+			&rec.Host, &rec.Method, &rec.RouteTemplate, &rec.Kind, &rec.SampleCount, &rec.SchemaJSON, &rec.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan host schema: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate host schemas: %w", err)
+	}
+	return out, nil
+}
+
+func (idx *sqliteIndex) ClearSchemas(ctx context.Context) error {
+	if _, err := idx.db.ExecContext(ctx, "DELETE FROM schemas;"); err != nil {
+		return fmt.Errorf("clear schemas: %w", err)
+	}
+	return nil
 }
 
 func (idx *sqliteIndex) IntegrityCheck(ctx context.Context) error {

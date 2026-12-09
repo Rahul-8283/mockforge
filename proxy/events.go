@@ -10,6 +10,7 @@ const (
 	DispositionForwarded        Disposition = "FORWARDED"
 	DispositionRecorded         Disposition = "RECORDED"
 	DispositionReplayed         Disposition = "REPLAYED"
+	DispositionAISynth          Disposition = "AI-SYNTH"
 	DispositionChaos            Disposition = "CHAOS"
 	DispositionWebhookSent      Disposition = "WEBHOOK_SENT"
 	DispositionWebhookDuplicate Disposition = "WEBHOOK_DUPLICATE"

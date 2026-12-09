@@ -11,6 +11,8 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -396,5 +398,70 @@ webhooks:
 	}
 	if c := checkWebhookAndChaosReadiness(badChaosCfg); c.Status != StatusFail {
 		t.Errorf("expected DOC-10 FAIL on invalid chaos rule fields, got %s (%s)", c.Status, c.Message)
+	}
+}
+
+func TestDoctorDOC11AISynthesisReadiness(t *testing.T) {
+	caDir := t.TempDir()
+	if _, err := ca.EnsureRootCA(ca.EnsureOptions{
+		ConfigDir:      caDir,
+		SystemRootsPEM: fixtureRootsPEM(t, 12),
+	}); err != nil {
+		t.Fatalf("EnsureRootCA failed: %v", err)
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "mockforge.yaml")
+	enabledYAML := "version: 1\nmode: replay\nproxy:\n  listen: 127.0.0.1:0\nstorage:\n  dir: " + t.TempDir() + "\nsynthesis:\n  enabled: true\n  provider: gemini\n"
+	if err := os.WriteFile(cfgPath, []byte(enabledYAML), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	// 1. Missing GEMINI_API_KEY -> FAIL
+	repMissing := Run(Options{
+		ConfigPath:     cfgPath,
+		ExplicitConfig: true,
+		ConfigDir:      caDir,
+		LookupEnv:      func(string) (string, bool) { return "", false },
+		GOOS:           "windows",
+	})
+	if c := findCheck(t, repMissing, "DOC-11"); c.Status != StatusFail {
+		t.Errorf("expected DOC-11 FAIL when GEMINI_API_KEY missing, got %s (%s)", c.Status, c.Message)
+	}
+
+	// 2. --check-llm pass and fail against stub server
+	pingOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer pingOK.Close()
+
+	repPingOK := Run(Options{
+		ConfigPath:     cfgPath,
+		ExplicitConfig: true,
+		ConfigDir:      caDir,
+		LookupEnv:      func(k string) (string, bool) { return "test-key", k == "GEMINI_API_KEY" },
+		GOOS:           "windows",
+		CheckLLM:       true,
+		LLMBaseURL:     pingOK.URL,
+	})
+	if c := findCheck(t, repPingOK, "DOC-11"); c.Status != StatusPass {
+		t.Errorf("expected DOC-11 PASS on reachable LLM stub, got %s (%s)", c.Status, c.Message)
+	}
+
+	pingFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer pingFail.Close()
+
+	repPingFail := Run(Options{
+		ConfigPath:     cfgPath,
+		ExplicitConfig: true,
+		ConfigDir:      caDir,
+		LookupEnv:      func(k string) (string, bool) { return "bad-key", k == "GEMINI_API_KEY" },
+		GOOS:           "windows",
+		CheckLLM:       true,
+		LLMBaseURL:     pingFail.URL,
+	})
+	if c := findCheck(t, repPingFail, "DOC-11"); c.Status != StatusFail {
+		t.Errorf("expected DOC-11 FAIL on 401 LLM ping, got %s (%s)", c.Status, c.Message)
 	}
 }
