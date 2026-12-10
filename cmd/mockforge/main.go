@@ -334,6 +334,7 @@ func runStandaloneProxy(
 		FastStream: fastStream,
 		Strict:     strict,
 		LogLevel:   level,
+		Stdin:      cmd.InOrStdin(),
 		LogWriter:  cmd.ErrOrStderr(),
 	})
 }
