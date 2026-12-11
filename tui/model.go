@@ -217,7 +217,17 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		ev := filtered[m.selectedIdx]
-		if ev.Fingerprint == "" {
+		fp := ev.Fingerprint
+		if fp == "" {
+			for i := len(m.events) - 1; i >= 0; i-- {
+				cand := m.events[i]
+				if cand.Fingerprint != "" && cand.Host == ev.Host && cand.Method == ev.Method && cand.Path == ev.Path {
+					fp = cand.Fingerprint
+					break
+				}
+			}
+		}
+		if fp == "" {
 			m.statusNotice = fmt.Sprintf("Cannot re-record %s %s %s (no cassette fingerprint)", ev.Disposition, ev.Method, ev.Path)
 			return m, nil
 		}
@@ -225,8 +235,8 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.statusNotice = "Re-record controller unavailable in current mode"
 			return m, nil
 		}
-		m.opts.ReRecord.MarkNext(ev.Fingerprint)
-		m.statusNotice = fmt.Sprintf("Armed one-shot re-record for %s %s (%s)", ev.Method, ev.Path, shortFP(ev.Fingerprint))
+		m.opts.ReRecord.MarkNext(fp)
+		m.statusNotice = fmt.Sprintf("Armed one-shot re-record for %s %s (%s)", ev.Method, ev.Path, shortFP(fp))
 
 	case "c":
 		if m.opts.Chaos != nil {
