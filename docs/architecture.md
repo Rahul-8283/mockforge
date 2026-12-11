@@ -146,10 +146,37 @@ Redaction runs unconditionally in memory *before* any YAML/JSON write, SQLite in
 | **Retry Counters (`chaos/`)** | `sync.Map` of `*atomic.Int64` keyed by rule + route | Thread-safe deterministic retry sequences (`429` × 2 → `200`) under parallel load. |
 | **Entity State (`state/`)** | Dedicated `sync.RWMutex` per session | Serializes `created -> authorized -> captured` transitions cleanly across concurrent requests. |
 | **Webhook Delivery (`webhook/`)** | Bounded worker pool (`4` workers) + `time.AfterFunc` | Direct local delivery (`Proxy: nil`) prevents proxy recursion and never stalls API responses. |
-| **TUI Telemetry (`tui/`)** | Non-blocking ring-buffered channel (`cap = 512`) | Drops oldest display events under 1,000+ RPS bursts so UI lag never slows proxy latency. |
+| **TUI Telemetry (`tui/`)** | Non-blocking ring-buffered `EventBus` (`cap = 512`) | Drops oldest display events under 1,000+ RPS bursts so UI lag never slows proxy latency. |
 | **AI Synthesis (`synth/`)** | `singleflight` miss coalescing + `Proxy: nil` transport | Concurrent identical cache misses trigger exactly 1 LLM call and never recurse through MockForge. |
+| **One-Shot Re-Record (`proxy/`)** | `ReRecordController` (`sync.Mutex` armed fingerprint set) | Bypasses replay cache for a single matching request; preserves existing cassettes if upstream is offline. |
 
-### Graceful Shutdown Sequence
+---
+
+## 6. Live Drift Verification (`verify/`) & Interactive TUI Control Flow (`tui/`)
+
+### 6.1 Structural Schema Drift Verification (`verify/`)
+```mermaid
+flowchart LR
+    SQLite["store/: SQLite Cassettes + Schemas"] --> Sample["Controlled Sampler (--host, sample_per_route)"]
+    Sample --> Guard{"Safe Method or --allow-mutating?"}
+    Guard -->|No| Skip["SKIPPED (Mutating Safety Guard)"]
+    Guard -->|Yes| Rehydrate["In-Memory Credential Re-Hydration (Env / verify.credentials)"]
+    Rehydrate --> Probe["Direct Upstream Probe (Proxy: nil)"]
+    Probe --> Diff["Recursive Structural AST Diff (ast.go + diff.go)"]
+    Diff --> Report["Terminal Table / --json / --strict Exit Code + verify_runs SQLite Audit"]
+```
+
+* **Zero Disk Mutation**: Re-hydrated tokens exist strictly in memory for the live probe; cassettes on disk remain scrubbed.
+* **Policy-Driven CI**: Classifies differences as `CLEAN`, `ADDED_FIELD`, `REMOVED_FIELD`, `TYPE_CHANGED`, `STATUS_CHANGED`, or `NON_JSON_RESPONSE` and persists audit summaries in the SQLite `verify_runs` table.
+
+### 6.2 Interactive TUI & Child Multiplexing (`tui/`, `app/`)
+* **Automatic TTY & `--no-tui` Fallback**: `app.RunWrap` and `app.RunProxy` check `tui.IsInteractiveTTY`—launching Bubble Tea alternate-screen mode in interactive terminals (unless `--no-tui` is set) and falling back to single-line structured console logs in pipes/CI.
+* **Child Output Multiplexing**: In `mockforge wrap`, child `stdout`/`stderr` streams route into a bounded `tui.LogBuffer` (`512` lines) rendered in the **App Logs** tab so noisy dev servers never corrupt Bubble Tea framing.
+* **Live Controls**: `Space` atomically flips `chaos.Engine` rules via `atomic.Pointer`, `r` arms `proxy.ReRecordController` for one-shot upstream refresh, `/` filters traffic live, and `c` resets chaos counters and in-memory state.
+
+---
+
+## 7. Graceful Shutdown Sequence
 
 1. `SIGINT`/`SIGTERM` (or child exit in `mockforge wrap`) cancels the root `context.Context`.
 2. In `wrap` mode, signals propagate to the child process group (`Setpgid` on macOS/Unix; process tree / Job Object on Windows) and MockForge waits for child exit to mirror its exit code.
