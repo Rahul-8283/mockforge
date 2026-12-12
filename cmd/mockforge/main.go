@@ -7,13 +7,16 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/Rahul-8283/mockforge/app"
 	"github.com/Rahul-8283/mockforge/ca"
 	"github.com/Rahul-8283/mockforge/config"
 	"github.com/Rahul-8283/mockforge/doctor"
+	"github.com/Rahul-8283/mockforge/store"
 	"github.com/Rahul-8283/mockforge/synth"
+	"github.com/Rahul-8283/mockforge/verify"
 	"github.com/spf13/cobra"
 )
 
@@ -94,7 +97,7 @@ func newRootCmd() *cobra.Command {
 		newRecordCmd(opts),
 		newReplayCmd(opts),
 		newScenarioCmd(opts),
-		stubCmd("verify", "Check recorded cassettes for live upstream schema drift", "Phase 5"),
+		newVerifyCmd(opts),
 	)
 
 	return root
@@ -331,6 +334,7 @@ func runStandaloneProxy(
 		FastStream: fastStream,
 		Strict:     strict,
 		LogLevel:   level,
+		Stdin:      cmd.InOrStdin(),
 		LogWriter:  cmd.ErrOrStderr(),
 	})
 }
@@ -457,6 +461,78 @@ func newScenarioCmd(opts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&provider, "provider", "", "override LLM provider (gemini|claude|openai)")
 	cmd.Flags().BoolVar(&apply, "apply", false, "safely merge compiled rules into mockforge.yaml")
 	cmd.Flags().StringVar(&outPath, "out", "", "write compiled scenario YAML to a dedicated file")
+	return cmd
+}
+
+func newVerifyCmd(opts *rootOptions) *cobra.Command {
+	var (
+		hostFilter    string
+		allowMutating bool
+		strict        bool
+		jsonOutput    bool
+		scheme        string
+	)
+
+	cmd := &cobra.Command{
+		Use:           "verify",
+		Short:         "Check recorded cassettes for live upstream schema drift",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, _, err := loadAndOverrideConfig(cmd, opts)
+			if err != nil {
+				return err
+			}
+
+			st, err := store.Open(store.Options{
+				Dir:    cfg.Storage.Dir,
+				Format: cfg.Storage.Format,
+			})
+			if err != nil {
+				return fmt.Errorf("open store: %w", err)
+			}
+			defer func() { _ = st.Close() }()
+
+			var overrides map[string]string
+			if rawOverride := strings.TrimSpace(os.Getenv("MOCKFORGE_VERIFY_BASE_URL")); rawOverride != "" && hostFilter != "" {
+				overrides = map[string]string{hostFilter: rawOverride}
+			}
+
+			rep, err := verify.Run(cmd.Context(), verify.Options{
+				Store:            st,
+				Config:           cfg.Verify,
+				HostFilter:       hostFilter,
+				AllowMutating:    allowMutating,
+				Strict:           strict,
+				Scheme:           scheme,
+				BaseURLOverrides: overrides,
+			})
+			if err != nil {
+				return err
+			}
+
+			if jsonOutput {
+				if err := verify.FormatJSON(cmd.OutOrStdout(), rep); err != nil {
+					return err
+				}
+			} else {
+				if err := verify.FormatText(cmd.OutOrStdout(), rep); err != nil {
+					return err
+				}
+			}
+
+			if !rep.Passed {
+				return childExitError{code: 1}
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&hostFilter, "host", "", "filter verification to a single allowlisted host")
+	cmd.Flags().BoolVar(&allowMutating, "allow-mutating", false, "allow re-sending non-idempotent POST/PUT/DELETE cassettes live")
+	cmd.Flags().BoolVar(&strict, "strict", false, "exit non-zero when breaking drift or verification errors occur")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "emit machine-readable JSON drift report")
+	cmd.Flags().StringVar(&scheme, "scheme", "https", "upstream URL scheme for live probes (https|http)")
 	return cmd
 }
 

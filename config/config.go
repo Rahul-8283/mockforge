@@ -113,12 +113,20 @@ type SynthesisConfig struct {
 	OfflineFallback  bool   `yaml:"offline_fallback,omitempty"`
 }
 
+// VerifyCredentialConfig maps host headers and query params used transiently during live verification.
+type VerifyCredentialConfig struct {
+	Headers     map[string]string `yaml:"headers,omitempty"`
+	QueryParams map[string]string `yaml:"query_params,omitempty"`
+}
+
 // VerifyConfig configures live API schema drift verification.
 type VerifyConfig struct {
-	SamplePerRoute     int  `yaml:"sample_per_route"`
-	FailOnRemovedField bool `yaml:"fail_on_removed_field"`
-	FailOnTypeChange   bool `yaml:"fail_on_type_change"`
-	FailOnAddedField   bool `yaml:"fail_on_added_field"`
+	SamplePerRoute     int                               `yaml:"sample_per_route"`
+	FailOnRemovedField bool                              `yaml:"fail_on_removed_field"`
+	FailOnTypeChange   bool                              `yaml:"fail_on_type_change"`
+	FailOnAddedField   bool                              `yaml:"fail_on_added_field"`
+	SafeRoutes         []string                          `yaml:"safe_routes,omitempty"`
+	Credentials        map[string]VerifyCredentialConfig `yaml:"credentials,omitempty"`
 }
 
 // Default returns baseline configuration values.

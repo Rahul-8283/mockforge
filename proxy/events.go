@@ -1,6 +1,10 @@
 package proxy
 
-import "time"
+import (
+	"time"
+
+	"github.com/Rahul-8283/mockforge/store"
+)
 
 // Disposition classifies how the proxy handled a connection or request.
 type Disposition string
@@ -20,15 +24,21 @@ const (
 
 // TrafficEvent captures structured telemetry for a handled connection or request.
 type TrafficEvent struct {
-	Timestamp    time.Time
-	Protocol     string
-	Host         string
-	Method       string
-	Path         string
-	Status       int
-	LatencyMS    int64
-	Disposition  Disposition
-	ErrorSummary string
+	Timestamp       time.Time
+	Protocol        string
+	Host            string
+	Method          string
+	Path            string
+	Status          int
+	LatencyMS       int64
+	Disposition     Disposition
+	ErrorSummary    string
+	Fingerprint     string
+	ReqHeaders      map[string]string
+	ReqBodyPreview  string
+	RespHeaders     map[string]string
+	RespBodyPreview string
+	SSEChunks       []store.StreamChunk
 }
 
 // EventSink receives non-blocking proxy telemetry events.

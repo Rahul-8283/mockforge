@@ -35,3 +35,9 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go build -o mockforge-bin ./cmd/mockforge
+
+      - name: Smoke check static binary
+        shell: bash
+        run: |
+          ./mockforge-bin --help
+          ./mockforge-bin version

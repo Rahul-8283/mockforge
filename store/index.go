@@ -76,6 +76,18 @@ CREATE TABLE IF NOT EXISTS schemas (
 	PRIMARY KEY (host, method, route_template, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_schemas_host ON schemas(host);
+CREATE TABLE IF NOT EXISTS verify_runs (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_at       TEXT NOT NULL,
+	host_filter  TEXT NOT NULL,
+	total_routes INTEGER NOT NULL,
+	clean_count  INTEGER NOT NULL,
+	drift_count  INTEGER NOT NULL,
+	error_count  INTEGER NOT NULL,
+	strict       INTEGER NOT NULL DEFAULT 0,
+	passed       INTEGER NOT NULL DEFAULT 1,
+	summary_json TEXT NOT NULL
+);
 `
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()

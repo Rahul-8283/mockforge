@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rahul-8283/mockforge/chaos"
@@ -29,6 +30,41 @@ type ResponseSynthesizer interface {
 	Synthesize(ctx context.Context, req synth.SynthesisRequest) (*store.Cassette, error)
 }
 
+// ReRecordController tracks fingerprints armed for a single one-shot upstream re-record bypass.
+type ReRecordController struct {
+	mu      sync.Mutex
+	pending map[string]struct{}
+}
+
+// NewReRecordController creates a thread-safe ReRecordController.
+func NewReRecordController() *ReRecordController {
+	return &ReRecordController{pending: make(map[string]struct{})}
+}
+
+// MarkNext arms fingerprint so the very next matching request bypasses replay cache and re-records upstream.
+func (r *ReRecordController) MarkNext(fingerprint string) {
+	if r == nil || fingerprint == "" {
+		return
+	}
+	r.mu.Lock()
+	r.pending[fingerprint] = struct{}{}
+	r.mu.Unlock()
+}
+
+// Consume checks and clears a pending one-shot re-record flag for fingerprint.
+func (r *ReRecordController) Consume(fingerprint string) bool {
+	if r == nil || fingerprint == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.pending[fingerprint]; ok {
+		delete(r.pending, fingerprint)
+		return true
+	}
+	return false
+}
+
 // PipelineOptions configures the record, scrub, replay, state, webhook, chaos, and synthesis middleware.
 type PipelineOptions struct {
 	Mode                 config.Mode
@@ -42,6 +78,7 @@ type PipelineOptions struct {
 	Webhooks             WebhookScheduler
 	Chaos                *chaos.Engine
 	Synthesizer          ResponseSynthesizer
+	ReRecord             *ReRecordController
 	EventSink            EventSink
 }
 
@@ -80,8 +117,9 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 			}
 
 			cr := canon.Canonicalize(r, reqBody)
+			reRecordHit := opts.ReRecord != nil && opts.ReRecord.Consume(cr.Fingerprint)
 
-			if mode == config.ModeReplay || mode == config.ModeAuto {
+			if !reRecordHit && (mode == config.ModeReplay || mode == config.ModeAuto) {
 				cassette, found, err := opts.Store.Get(r.Context(), cr.Fingerprint)
 				if err != nil {
 					http.Error(w, "cassette store lookup failed", http.StatusBadGateway)
@@ -122,6 +160,7 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 								LatencyMS:    time.Since(start).Milliseconds(),
 								Disposition:  DispositionChaos,
 								ErrorSummary: "chaos rule " + dec.Rule.Name,
+								Fingerprint:  cr.Fingerprint,
 							})
 							return
 						}
@@ -146,14 +185,17 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 							}
 							status, disp := writeStateResponse(w, r, stateRes, dec)
 							sink.Emit(TrafficEvent{
-								Timestamp:   time.Now().UTC(),
-								Protocol:    r.Proto,
-								Host:        cr.Host,
-								Method:      cr.Method,
-								Path:        cr.RawPath,
-								Status:      status,
-								LatencyMS:   time.Since(start).Milliseconds(),
-								Disposition: disp,
+								Timestamp:       time.Now().UTC(),
+								Protocol:        r.Proto,
+								Host:            cr.Host,
+								Method:          cr.Method,
+								Path:            cr.RawPath,
+								Status:          status,
+								LatencyMS:       time.Since(start).Milliseconds(),
+								Disposition:     disp,
+								Fingerprint:     cr.Fingerprint,
+								RespHeaders:     cloneStringMap(stateRes.Headers),
+								RespBodyPreview: truncatePreview(string(stateRes.Body), maxEventPreviewBytes),
 							})
 							return
 						}
@@ -161,16 +203,7 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 
 					if found {
 						status, disp := serveReplay(w, r, cassette, opts.FastStream, dec)
-						sink.Emit(TrafficEvent{
-							Timestamp:   time.Now().UTC(),
-							Protocol:    r.Proto,
-							Host:        cr.Host,
-							Method:      cr.Method,
-							Path:        cr.RawPath,
-							Status:      status,
-							LatencyMS:   time.Since(start).Milliseconds(),
-							Disposition: disp,
-						})
+						sink.Emit(cassetteTrafficEvent(r.Proto, cr, status, time.Since(start).Milliseconds(), disp, cassette))
 						return
 					}
 				}
@@ -209,6 +242,10 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 			if cw.aborted || cw.status == 0 {
 				return
 			}
+			// Preserve existing valid cassettes if a TUI one-shot re-record fails because upstream is offline.
+			if reRecordHit && cw.status == http.StatusBadGateway && strings.TrimSpace(cw.bodyBuf.String()) == "upstream request failed" {
+				return
+			}
 
 			cassette, err := buildScrubbedCassette(r, cr, reqBody, cw, scrubber)
 			if err != nil {
@@ -231,16 +268,7 @@ func NewRecordReplayInterceptor(opts PipelineOptions) func(next http.Handler) ht
 				return
 			}
 
-			sink.Emit(TrafficEvent{
-				Timestamp:   time.Now().UTC(),
-				Protocol:    r.Proto,
-				Host:        cr.Host,
-				Method:      cr.Method,
-				Path:        cr.RawPath,
-				Status:      cw.status,
-				LatencyMS:   time.Since(start).Milliseconds(),
-				Disposition: DispositionRecorded,
-			})
+			sink.Emit(cassetteTrafficEvent(r.Proto, cr, cw.status, time.Since(start).Milliseconds(), DispositionRecorded, cassette))
 		})
 	}
 }
@@ -632,14 +660,57 @@ func serveSynthesizedMiss(
 		return
 	}
 	status, _ := serveReplay(w, r, synthCassette, opts.FastStream, chaos.Decision{})
-	sink.Emit(TrafficEvent{
+	sink.Emit(cassetteTrafficEvent(r.Proto, cr, status, time.Since(start).Milliseconds(), DispositionAISynth, synthCassette))
+}
+
+const maxEventPreviewBytes = 4096
+
+func cassetteTrafficEvent(
+	proto string,
+	cr matcher.CanonicalRequest,
+	status int,
+	latencyMS int64,
+	disp Disposition,
+	c *store.Cassette,
+) TrafficEvent {
+	ev := TrafficEvent{
 		Timestamp:   time.Now().UTC(),
-		Protocol:    r.Proto,
+		Protocol:    proto,
 		Host:        cr.Host,
 		Method:      cr.Method,
 		Path:        cr.RawPath,
 		Status:      status,
-		LatencyMS:   time.Since(start).Milliseconds(),
-		Disposition: DispositionAISynth,
-	})
+		LatencyMS:   latencyMS,
+		Disposition: disp,
+		Fingerprint: cr.Fingerprint,
+	}
+	if c == nil {
+		return ev
+	}
+	ev.ReqHeaders = cloneStringMap(c.Request.Headers)
+	ev.ReqBodyPreview = truncatePreview(c.Request.Body, maxEventPreviewBytes)
+	ev.RespHeaders = cloneStringMap(c.Response.Headers)
+	ev.RespBodyPreview = truncatePreview(c.Response.Body, maxEventPreviewBytes)
+	if len(c.Response.Chunks) > 0 {
+		ev.SSEChunks = append([]store.StreamChunk(nil), c.Response.Chunks...)
+	}
+	return ev
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func truncatePreview(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	return s[:maxBytes] + "\n... [truncated]"
 }

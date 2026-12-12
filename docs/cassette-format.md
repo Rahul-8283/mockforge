@@ -50,11 +50,10 @@ Cassettes default to human-readable **YAML** (`storage.format: yaml`) and also s
 | :--- | :--- | :--- |
 | `method` | `string` | Uppercase HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`). |
 | `path` | `string` | Request URL path at capture time. |
-| `query` | `map[string][]string` | Scrubbed, sorted query parameters (omitted if empty). |
+| `query` | `string` | Scrubbed, sorted raw query string (omitted if empty). |
 | `headers` | `map[string]string` | Scrubbed request headers (volatile secrets replaced by placeholders). |
-| `body_canonical` | `any` | Canonicalized JSON object/array when request is JSON (with ignored dynamic fields stripped). |
-| `body_raw` | `string` | Plaintext or base64-encoded body for non-JSON requests. |
-| `body_encoding` | `string` | `utf8` (default) or `base64` (for binary payloads). |
+| `body` | `string` | Canonicalized/scrubbed UTF-8 or base64-encoded request body. |
+| `body_encoding` | `string` | `utf8` (default/omitted) or `base64` (for binary payloads). |
 
 ### 2.3 `response` Object
 
@@ -90,23 +89,14 @@ request:
   headers:
     Authorization: "{{REDACTED_BEARER}}"
     Content-Type: application/json
-  body_canonical:
-    amount: 50000
-    currency: INR
-    receipt: rcpt_demo_01
+  body: '{"amount":50000,"currency":"INR","receipt":"rcpt_demo_01"}'
 
 response:
   status: 200
   headers:
     Content-Type: application/json
   streaming: false
-  body:
-    id: order_9812
-    entity: order
-    amount: 50000
-    currency: INR
-    receipt: rcpt_demo_01
-    status: created
+  body: '{"id":"order_9812","entity":"order","amount":50000,"currency":"INR","receipt":"rcpt_demo_01","status":"created"}'
 ```
 
 ### 3.2 Streaming LLM SSE Cassette (OpenAI Chat Completions)
@@ -126,12 +116,7 @@ request:
   headers:
     Authorization: "{{REDACTED_BEARER}}"
     Content-Type: application/json
-  body_canonical:
-    messages:
-      - content: Say hello in two words
-        role: user
-    model: gpt-4o-mini
-    stream: true
+  body: '{"messages":[{"content":"Say hello in two words","role":"user"}],"model":"gpt-4o-mini","stream":true}'
 
 response:
   status: 200
@@ -165,21 +150,14 @@ request:
   headers:
     Authorization: "{{REDACTED_BEARER}}"
     Content-Type: application/json
-  body_canonical:
-    amount: 50000
+  body: '{"amount":50000}'
 
 response:
   status: 200
   headers:
     Content-Type: application/json
   streaming: false
-  body:
-    id: rfnd_9102
-    entity: refund
-    payment_id: pay_4410
-    amount: 50000
-    currency: INR
-    status: processed
+  body: '{"id":"rfnd_9102","entity":"refund","payment_id":"pay_4410","amount":50000,"currency":"INR","status":"processed"}'
 ```
 
 ---
@@ -188,10 +166,17 @@ response:
 
 | Placeholder | Triggered By | Notes |
 | :--- | :--- | :--- |
-| `{{REDACTED_BEARER}}` | `Authorization` / `Proxy-Authorization` headers and inline Bearer JWTs (`eyJ...`) | Re-hydrated transiently in memory during `mockforge verify` via env config. |
-| `{{REDACTED_API_KEY}}` | `X-Api-Key`, `Api-Key`, OpenAI (`sk-...`), Stripe (`sk_live_...`), Razorpay (`rzp_...`), Google (`AIza...`), AWS (`AKIA...`) | Safe to commit to Git. |
+| `{{REDACTED_BEARER}}` | `Authorization` / `Proxy-Authorization` headers | Re-hydrated transiently in memory during `mockforge verify`. |
+| `{{REDACTED_API_KEY}}` | `X-Api-Key`, `Api-Key`, `X-Auth-Token` headers | Re-hydrated via `verify.credentials` or env vars during `verify`. |
 | `{{REDACTED_COOKIE}}` | `Cookie` and `Set-Cookie` headers | Prevents session hijacking via shared cassettes. |
 | `{{REDACTED_SIGNATURE}}` | `X-Razorpay-Signature`, `Stripe-Signature`, `X-Twilio-Signature` | Replaced on live recordings; regenerated dynamically by `webhook/` on simulated callbacks. |
+| `{{REDACTED_OPENAI_KEY}}` | OpenAI keys (`sk-...`, `sk-proj-...`) | Scrubbed in headers, query params, and bodies. |
+| `{{REDACTED_STRIPE_KEY}}` | Stripe keys (`sk_live_...`, `rk_live_...`, `whsec_...`) | Scrubbed in headers, query params, and bodies. |
+| `{{REDACTED_RAZORPAY_KEY}}` | Razorpay keys (`rzp_live_...`, `rzp_test_...`) | Scrubbed in headers, query params, and bodies. |
+| `{{REDACTED_GOOGLE_KEY}}` | Google API keys (`AIza...`) | Scrubbed in headers, query params, and bodies. |
+| `{{REDACTED_SLACK_TOKEN}}` | Slack tokens (`xoxb-...`, `xoxp-...`, `xoxa-...`) | Scrubbed in headers, query params, and bodies. |
+| `{{REDACTED_AWS_KEY}}` | AWS Access Key IDs (`AKIA...`, `ASIA...`) | Scrubbed in headers, query params, and bodies. |
+| `{{REDACTED_JWT}}` | JSON Web Tokens (`eyJ...`) | Scrubbed in headers, query params, and bodies. |
 | `{{REDACTED_SECRET}}` | JSON/query keys matching `secret`, `token`, `password`, `api_key`, `private_key`, `access_key`, `client_secret`, `webhook_secret` | Preserves JSON schema key structure. |
 | `{{REDACTED_HIGH_ENTROPY}}` | Unrecognized strings (`len >= 20`) with Shannon entropy `>= 4.5` bits/char | Exempts UUIDs, ISO-8601 timestamps, URLs, and SHA-256 hashes. |
 
@@ -214,12 +199,19 @@ Rules under `chaos.rules` can be authored manually, generated by `mockforge scen
 | `malformed_json` | `bool` | `false` | Truncates/corrupts JSON response payload to test client parser resilience. |
 | `sse_drop_at_chunk` | `int` | `0` | Streams chunks `1..N` with `delta_ms` then aborts (`TCP RST` on HTTP/1.1 or `RST_STREAM` on HTTP/2). |
 | `tcp_reset_mid_body` | `bool` | `false` | Sends partial body then resets/aborts the connection mid-response. |
-| `webhook.event` | `string` | `""` | Event name hydrated into async webhook payload (e.g., `payment.captured`). |
-| `webhook.provider` | `string` | `generic` | Signature scheme: `razorpay`, `stripe`, `twilio`, or `generic`. |
-| `webhook.path` | `string` | `""` | Local endpoint path appended to `webhooks.target_base_url` (e.g., `/webhooks/razorpay`). |
-| `webhook.delay_ms` | `int` | `0` | Delay in milliseconds before sending the async callback. |
-| `webhook.duplicate` | `bool` | `false` | Fires the exact signed webhook payload twice (`duplicate_delay_ms` controls spacing). |
-| `webhook.out_of_order_before` | `string` | `""` | Defers an earlier event so a subsequent event arrives first. |
+| `counter_scope` | `string` | `route` | Retry attempt counter scope (`route`, `rule`, or `instance`). |
+
+Async webhooks are configured under `webhooks.rules`:
+
+| Field | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `event` | `string` | required | Lifecycle event name (e.g., `payment.captured`). |
+| `provider` | `string` | required | Signature scheme: `razorpay`, `stripe`, `twilio`, or `generic`. |
+| `path` | `string` | required | Local endpoint path appended to `webhooks.target_base_url` (e.g., `/webhooks/razorpay`). |
+| `header_name` | `string` | provider default | Optional signature header override. |
+| `delay_ms` | `int` | `0` | Delay in milliseconds before sending the async callback. |
+| `jitter_ms` | `int` | `0` | Random jitter added to webhook delay. |
+| `duplicate` | `bool` | `false` | Fires duplicate signed webhook deliveries (`duplicate_count` / `duplicate_delay_ms`). |
 
 ### Example Scenario Rules
 
@@ -227,24 +219,31 @@ Rules under `chaos.rules` can be authored manually, generated by `mockforge scen
 chaos:
   hot_reload: true
   rules:
-    - name: checkout_rate_limit_and_duplicate_webhook
+    - name: checkout_rate_limit
       enabled: true
       match: POST /v1/orders/:id/capture
       fail_attempts: 2
       fail_status: 429
       fail_headers:
         Retry-After: "1"
-      webhook:
-        event: payment.captured
-        provider: razorpay
-        path: /webhooks/razorpay
-        delay_ms: 3000
-        duplicate: true
 
     - name: llm_mid_stream_disconnect
       enabled: false
       match: POST /v1/chat/completions
       sse_drop_at_chunk: 40
+
+webhooks:
+  target_base_url: http://localhost:3000
+  secrets:
+    razorpay: ${MOCKFORGE_RAZORPAY_WEBHOOK_SECRET}
+  rules:
+    - event: payment.captured
+      provider: razorpay
+      path: /webhooks/razorpay
+      delay_ms: 3000
+      duplicate: true
+      duplicate_count: 1
+      duplicate_delay_ms: 150
 ```
 
 ---

@@ -106,10 +106,12 @@ Always start by running:
 * **Webhook Signature Verification Fails (`401` / `403` from Your App)**
   * Ensure your app's test webhook secret matches the value exported in `.env` (`MOCKFORGE_RAZORPAY_WEBHOOK_SECRET`, `MOCKFORGE_STRIPE_WEBHOOK_SECRET`, etc.).
   * For **Stripe**, ensure your machine clock isn't skewed by more than 5 minutes (Stripe checks timestamp tolerance on `t=`).
-* **`mockforge verify` Returns `401 Unauthorized` Against Live API**
-  * Saved cassettes store `{{REDACTED_BEARER}}` placeholders. Ensure your live API key env var is set in `.env`/shell when running `mockforge verify`.
-* **`mockforge verify` Skips `POST` Endpoints**
-  * By design, `verify` skips non-idempotent mutating endpoints (`POST`/`PUT`/`DELETE`) to avoid accidental live charges or SMS sends. Pass `--allow-mutating` only against safe sandbox environments.
+* **`mockforge verify` Returns `401 Unauthorized` or `ERROR: missing live credential`**
+  * Saved cassettes store `{{REDACTED_BEARER}}` / `{{REDACTED_API_KEY}}` placeholders. Export your live key in `.env`/shell (`OPENAI_API_KEY`, `STRIPE_SECRET_KEY`, `RAZORPAY_KEY_ID` + `RAZORPAY_KEY_SECRET`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `MOCKFORGE_VERIFY_BEARER`, or configure `verify.credentials` in `mockforge.yaml`) before running `mockforge verify`.
+* **`mockforge verify` Skips `POST` / `DELETE` Endpoints**
+  * By design, `verify` skips non-idempotent mutating endpoints unless listed in `verify.safe_routes` or `--allow-mutating` is passed, preventing accidental live charges or SMS sends.
+* **`mockforge doctor --check-llm` Fails Inside `mockforge wrap`**
+  * Both `synth/` and `doctor --check-llm` use `Proxy: nil` to bypass MockForge's proxy; verify your `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is valid and outbound HTTPS is reachable.
 
 ---
 
@@ -117,7 +119,12 @@ Always start by running:
 
 * **Find what is using port `8899`**:
   * macOS: `lsof -nP -iTCP:8899 -sTCP:LISTEN`
-  * Windows (PowerShell): `Get-NetTCPConnection -LocalPort 8899`
+  * Windows (PowerShell): `Get-NetTCPConnection -LocalPort 8899` or `netstat -ano | findstr :8899`
+* **Windows `ca-bundle.pem` / Firewall Prompt**:
+  * On first run, Windows Defender Firewall may prompt for `127.0.0.1` loopback listening—allow Private network access, or run `mockforge doctor` to confirm `DOC-01`–`DOC-05` are green.
+* **TUI / Terminal Left in Raw Mode After Abnormal Exit**:
+  * MockForge automatically restores cursor and alternate screen on exit or panic; if an external `kill -9` leaves your terminal garbled, run `reset` (macOS/Linux) or `cls` (Windows).
+  * In CI/non-TTY pipes or when you want plain logs, pass `--no-tui`.
 * **Orphan Dev Server Still Running After Exit**:
   * Always let `mockforge wrap` exit cleanly on `Ctrl+C` (`SIGINT`) rather than `kill -9` so it can terminate the child process group.
 * **Corrupted SQLite Index (`SQLITE_CORRUPT` / `SQLITE_BUSY`)**:

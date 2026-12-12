@@ -65,6 +65,39 @@ func (e *Engine) Rules() []config.ChaosRule {
 	return out
 }
 
+// ActiveCount returns the number of currently enabled chaos rules.
+func (e *Engine) ActiveCount() int {
+	if e == nil {
+		return 0
+	}
+	snap := e.snapshot.Load()
+	if snap == nil {
+		return 0
+	}
+	n := 0
+	for _, r := range snap.Rules {
+		if r.Enabled {
+			n++
+		}
+	}
+	return n
+}
+
+// ToggleRule flips the Enabled flag on the rule at index and swaps the atomic snapshot.
+func (e *Engine) ToggleRule(index int) (config.ChaosRule, bool) {
+	if e == nil {
+		return config.ChaosRule{}, false
+	}
+	rules := e.Rules()
+	if index < 0 || index >= len(rules) {
+		return config.ChaosRule{}, false
+	}
+	rules[index].Enabled = !rules[index].Enabled
+	toggled := rules[index]
+	e.SwapRules(rules)
+	return toggled, true
+}
+
 // ReloadFromFile loads and validates configPath, atomically swapping rules on success.
 // On parse or validation error, it calls warnFn and preserves the previous valid rule snapshot.
 func (e *Engine) ReloadFromFile(configPath string, warnFn func(string)) error {

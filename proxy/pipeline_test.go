@@ -637,3 +637,115 @@ func TestPipelineSynthesisEdgeCases(t *testing.T) {
 		t.Fatalf("expected synthesized 200 auto_fallback, got %d: %s", rAuto.StatusCode, string(bAuto))
 	}
 }
+
+func TestPipelineOneShotReRecordOnlineAndOfflineSafety(t *testing.T) {
+	var version atomic.Int32
+	version.Store(1)
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"version":%d}`, version.Load())
+	}))
+	upURL, _ := url.Parse(upstream.URL)
+
+	st, err := store.Open(store.Options{Dir: t.TempDir(), Format: store.FormatYAML})
+	if err != nil {
+		upstream.Close()
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	reRecord := NewReRecordController()
+	var (
+		eventsMu sync.Mutex
+		events   []TrafficEvent
+	)
+	sink := EventSinkFunc(func(ev TrafficEvent) {
+		eventsMu.Lock()
+		events = append(events, ev)
+		eventsMu.Unlock()
+	})
+
+	_, cli, stop := startPipelineProxy(t, upURL.Hostname(), upstream.Certificate(), PipelineOptions{
+		Mode:          config.ModeAuto,
+		Canonicalizer: matcher.NewCanonicalizer(matcher.Options{}),
+		Scrubber:      redact.New(),
+		Store:         st,
+		ReRecord:      reRecord,
+		EventSink:     sink,
+	})
+	defer stop()
+
+	// 1. Initial recording -> captures v1.
+	r1, err := cli.Get(upstream.URL + "/v1/item")
+	if err != nil {
+		upstream.Close()
+		t.Fatalf("GET v1 failed: %v", err)
+	}
+	b1, _ := io.ReadAll(r1.Body)
+	_ = r1.Body.Close()
+	if string(b1) != `{"version":1}` {
+		upstream.Close()
+		t.Fatalf("expected v1, got %s", string(b1))
+	}
+
+	// Grab recorded fingerprint from TrafficEvent once server handler finishes emitting.
+	var fp string
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		eventsMu.Lock()
+		if len(events) > 0 {
+			fp = events[0].Fingerprint
+		}
+		eventsMu.Unlock()
+		if fp != "" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if fp == "" {
+		upstream.Close()
+		t.Fatal("expected non-empty Fingerprint on TrafficEvent")
+	}
+
+	// 2. Upstream updates to v2; arm one-shot re-record -> captures v2 and updates cassette.
+	version.Store(2)
+	reRecord.MarkNext(fp)
+
+	r2, err := cli.Get(upstream.URL + "/v1/item")
+	if err != nil {
+		upstream.Close()
+		t.Fatalf("re-record GET v2 failed: %v", err)
+	}
+	b2, _ := io.ReadAll(r2.Body)
+	_ = r2.Body.Close()
+	if string(b2) != `{"version":2}` {
+		upstream.Close()
+		t.Fatalf("expected updated v2, got %s", string(b2))
+	}
+
+	// 3. Shut down upstream completely, arm re-record while offline -> 502 error,
+	//    but existing valid v2 cassette stays intact AND next request replays v2!
+	upstream.Close()
+	reRecord.MarkNext(fp)
+
+	rOffline, err := cli.Get(upstream.URL + "/v1/item")
+	if err != nil {
+		t.Fatalf("offline re-record request failed: %v", err)
+	}
+	_ = rOffline.Body.Close()
+	if rOffline.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 when offline during re-record, got %d", rOffline.StatusCode)
+	}
+
+	// One-shot flag must have cleared cleanly; next request must replay preserved v2 cassette!
+	r3, err := cli.Get(upstream.URL + "/v1/item")
+	if err != nil {
+		t.Fatalf("replay after failed offline re-record failed: %v", err)
+	}
+	b3, _ := io.ReadAll(r3.Body)
+	_ = r3.Body.Close()
+	if r3.StatusCode != http.StatusOK || string(b3) != `{"version":2}` {
+		t.Fatalf("expected preserved v2 replay (200), got %d: %s", r3.StatusCode, string(b3))
+	}
+}
