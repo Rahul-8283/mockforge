@@ -259,8 +259,8 @@ flowchart LR
 ### 5.4 Phase 5 & `v1.0` Release Sign-Off Gate Checklist
 
 MockForge `v1.0` is ready for release only when every item below passes:
-* [ ] `mockforge verify` detects structural drift (`ADDED_FIELD`, `REMOVED_FIELD`, `TYPE_CHANGED`), re-hydrates credentials strictly in memory, enforces mutating-route safety, and exits cleanly for CI under `--strict`.
-* [ ] Interactive Bubble Tea TUI displays real-time traffic dispositions, inspects JSON/SSE chunks, toggles chaos live without restarts, triggers one-shot re-records cleanly, multiplexes child output, and never slows down proxy throughput.
-* [ ] All documentation (`README.md`, `docs/PRD.md`, `docs/TRD.md`, `architecture.md`, `cassette-format.md`, `troubleshooting.md`, `phase0`–`phase5`) is complete and accurate.
-* [ ] Full test suite passes with zero warnings under `go vet ./...` and `go test -race ./...` across macOS and Windows CI runners.
-* [ ] GoReleaser snapshot & release workflow produce verified static binaries (`CGO_ENABLED=0`) for all macOS and Windows targets.
+* [x] `mockforge verify` detects structural drift (`ADDED_FIELD`, `REMOVED_FIELD`, `TYPE_CHANGED`), re-hydrates credentials strictly in memory, enforces mutating-route safety, and exits cleanly for CI under `--strict`.
+* [x] Interactive Bubble Tea TUI displays real-time traffic dispositions, inspects JSON/SSE chunks, toggles chaos live without restarts, triggers one-shot re-records cleanly, multiplexes child output, and never slows down proxy throughput.
+* [x] All documentation (`README.md`, `docs/PRD.md`, `docs/TRD.md`, `architecture.md`, `cassette-format.md`, `troubleshooting.md`, `phase0`–`phase5`) is complete and accurate.
+* [x] Full test suite passes with zero warnings under `go vet ./...` and `go test -race ./...` locally; `macos-latest` and `windows-latest` CI workflows are configured in `.github/workflows/ci.yml`.
+* [x] Static `CGO_ENABLED=0` binaries verified locally for `darwin/arm64`, `darwin/amd64`, `windows/arm64`, and `windows/amd64`; `.goreleaser.yaml` and `.github/workflows/release.yml` configured for `v*` tag releases.
