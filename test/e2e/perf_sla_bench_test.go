@@ -38,8 +38,7 @@ func BenchmarkWarmSNILeafCertLRUHit(b *testing.B) {
 		b.Fatalf("warmup GetCertificate: %v", err)
 	}
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		if _, err := minter.GetCertificate(hello, "api.warm.local"); err != nil {
 			b.Fatalf("GetCertificate: %v", err)
 		}
@@ -56,9 +55,10 @@ func BenchmarkColdECDSAP256LeafCertMint(b *testing.B) {
 		b.Fatalf("NewLeafMinter: %v", err)
 	}
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		host := fmt.Sprintf("cold-%d.local", i)
+	var hostIdx int
+	for b.Loop() {
+		host := fmt.Sprintf("cold-%d.local", hostIdx)
+		hostIdx++
 		var wg sync.WaitGroup
 		for c := 0; c < 4; c++ {
 			wg.Add(1)
@@ -132,8 +132,7 @@ func BenchmarkUnbufferedSSEFirstChunkFlushLatency(b *testing.B) {
 	_, _ = io.Copy(io.Discard, rWarm.Body)
 	_ = rWarm.Body.Close()
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		r, err := cli.Get(upstream.URL + "/sse")
 		if err != nil {
 			b.Fatalf("GET SSE: %v", err)
@@ -179,8 +178,7 @@ func BenchmarkSQLiteIndexRebuild1000YAMLCassettes(b *testing.B) {
 	}
 	_ = st.Close()
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		b.StopTimer()
 		dbFiles, _ := filepath.Glob(filepath.Join(dir, "index.db*"))
 		for _, f := range dbFiles {

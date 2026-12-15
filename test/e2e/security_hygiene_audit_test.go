@@ -338,6 +338,9 @@ func TestE2E_ConcurrencyGoroutineFDAndSQLiteCheckpointAudit(t *testing.T) {
 					sc := bufio.NewScanner(r.Body)
 					for sc.Scan() {
 					}
+					if sc.Err() == nil {
+						t.Errorf("expected SSE abort stream error on /v1/sse-abort")
+					}
 					_ = r.Body.Close()
 				}
 			}
