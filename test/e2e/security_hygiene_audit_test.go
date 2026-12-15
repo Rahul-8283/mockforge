@@ -1,8 +1,12 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/x509"
+	"database/sql"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -13,16 +17,22 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Rahul-8283/mockforge/ca"
+	"github.com/Rahul-8283/mockforge/chaos"
 	"github.com/Rahul-8283/mockforge/config"
 	"github.com/Rahul-8283/mockforge/matcher"
 	"github.com/Rahul-8283/mockforge/proxy"
 	"github.com/Rahul-8283/mockforge/redact"
+	"github.com/Rahul-8283/mockforge/state"
 	"github.com/Rahul-8283/mockforge/store"
 	"github.com/Rahul-8283/mockforge/synth"
 	"github.com/Rahul-8283/mockforge/tui"
+	"github.com/Rahul-8283/mockforge/webhook"
+	_ "modernc.org/sqlite"
 )
 
 func TestE2E_SecurityAuditZeroSecretsInDiskSQLiteLLMPromptsLogsAndKeyIsolation(t *testing.T) {
@@ -220,6 +230,185 @@ func TestE2E_SecurityAuditZeroSecretsInDiskSQLiteLLMPromptsLogsAndKeyIsolation(t
 		info, _ := os.Stat(caRes.CA.KeyPath)
 		if info.Mode().Perm() != 0o600 {
 			t.Fatalf("ca.key permissions drifted to %o", info.Mode().Perm())
+		}
+	}
+}
+
+func countOpenFDs() int {
+	if runtime.GOOS == "windows" {
+		return 0
+	}
+	entries, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		return -1
+	}
+	return len(entries)
+}
+
+func TestE2E_ConcurrencyGoroutineFDAndSQLiteCheckpointAudit(t *testing.T) {
+	runtime.GC()
+	time.Sleep(30 * time.Millisecond)
+	baseGoroutines := runtime.NumGoroutine()
+	baseFDs := countOpenFDs()
+
+	var whCount atomic.Int32
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		whCount.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer whSrv.Close()
+
+	_, minter, clientPool := newE2ECA(t)
+	storeDir := t.TempDir()
+	st, err := store.Open(store.Options{Dir: storeDir, Format: store.FormatYAML})
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+
+	canon := matcher.NewCanonicalizer(matcher.Options{
+		IgnoreHeaders:  []string{"accept-encoding", "user-agent", "content-length"},
+		RouteTemplates: []string{"/v1/fast", "/v1/sse-abort", "/v1/orders", "/v1/orders/:id", "/v1/orders/:id/capture"},
+	})
+
+	// Seed JSON + SSE cassettes.
+	reqFast, _ := http.NewRequest(http.MethodGet, "https://api.leak.test/v1/fast", nil)
+	crFast := canon.Canonicalize(reqFast, nil)
+	_, _ = st.Save(context.Background(), &store.Cassette{
+		Version: 1, Fingerprint: crFast.Fingerprint, Host: "api.leak.test", RouteTemplate: "/v1/fast",
+		Source: "recorded", Scrubbed: true, RecordedAt: time.Now().UTC().Format(time.RFC3339),
+		Request:  store.RecordedRequest{Method: "GET", Path: "/v1/fast"},
+		Response: store.RecordedResponse{Status: 200, Headers: map[string]string{"Content-Type": "application/json"}, Body: `{"ok":true}`},
+	})
+
+	chunks := make([]store.StreamChunk, 0, 10)
+	for i := 1; i <= 10; i++ {
+		chunks = append(chunks, store.StreamChunk{DeltaMS: 2, Data: fmt.Sprintf("data: {\"i\":%d}\n\n", i)})
+	}
+	reqSSE, _ := http.NewRequest(http.MethodGet, "https://api.leak.test/v1/sse-abort", nil)
+	crSSE := canon.Canonicalize(reqSSE, nil)
+	_, _ = st.Save(context.Background(), &store.Cassette{
+		Version: 1, Fingerprint: crSSE.Fingerprint, Host: "api.leak.test", RouteTemplate: "/v1/sse-abort",
+		Source: "recorded", Scrubbed: true, RecordedAt: time.Now().UTC().Format(time.RFC3339),
+		Request:  store.RecordedRequest{Method: "GET", Path: "/v1/sse-abort"},
+		Response: store.RecordedResponse{Status: 200, Streaming: true, Headers: map[string]string{"Content-Type": "text/event-stream"}, Chunks: chunks},
+	})
+
+	whCtx, cancelWH := context.WithCancel(context.Background())
+	sched := webhook.NewScheduler(whCtx, webhook.Options{
+		TargetBaseURL: whSrv.URL,
+		Secrets:       map[string]string{"razorpay": "whsec_leak_audit"},
+		Rules:         []webhook.EventRule{{Event: "payment.captured", Provider: "razorpay", Path: "/wh", DelayMS: 5}},
+	})
+	chaosEng := chaos.NewEngine([]config.ChaosRule{
+		{Name: "drop-sse", Enabled: true, Match: "GET /v1/sse-abort", SSEDropAtChunk: 3},
+	})
+	bus := tui.NewEventBus(tui.DefaultEventBusCapacity)
+
+	proxyURL, stopProxy := startRecordReplayE2EProxy(t, minter, "api.leak.test", nil, nil, proxy.PipelineOptions{
+		Mode:          config.ModeReplay,
+		FastStream:    true,
+		Canonicalizer: canon,
+		Scrubber:      redact.New(),
+		Store:         st,
+		State:         state.NewRegistry([]state.ResourceConfig{testOrdersResource(true)}),
+		Chaos:         chaosEng,
+		Webhooks:      sched,
+		EventSink:     bus,
+	})
+
+	cliH1 := newPipelineTestClient(proxyURL, clientPool, false)
+	cliH2 := newPipelineTestClient(proxyURL, clientPool, true)
+
+	// Sustained concurrent mixed HTTP/1.1, HTTP/2, SSE abort, and stateful webhook workload.
+	var wg sync.WaitGroup
+	for w := 0; w < 6; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			cli := cliH1
+			if id%2 == 1 {
+				cli = cliH2
+			}
+			for iter := 0; iter < 5; iter++ {
+				if r, err := cli.Get("https://api.leak.test/v1/fast"); err == nil {
+					_, _ = io.Copy(io.Discard, r.Body)
+					_ = r.Body.Close()
+				}
+				if r, err := cli.Get("https://api.leak.test/v1/sse-abort"); err == nil {
+					sc := bufio.NewScanner(r.Body)
+					for sc.Scan() {
+					}
+					_ = r.Body.Close()
+				}
+			}
+		}(w)
+	}
+	// Trigger a stateful order -> capture webhook inside the mix.
+	if cr, err := cliH1.Post("https://api.leak.test/v1/orders", "application/json", strings.NewReader(`{"amount":5000}`)); err == nil {
+		var body bytes.Buffer
+		_, _ = io.Copy(&body, cr.Body)
+		_ = cr.Body.Close()
+		var id string
+		if idx := strings.Index(body.String(), "order_"); idx >= 0 {
+			end := strings.IndexAny(body.String()[idx:], `" ,}`)
+			if end > 0 {
+				id = body.String()[idx : idx+end]
+			}
+		}
+		if id != "" {
+			if capR, err := cliH1.Post("https://api.leak.test/v1/orders/"+id+"/capture", "application/json", strings.NewReader(`{}`)); err == nil {
+				_ = capR.Body.Close()
+			}
+		}
+	}
+	wg.Wait()
+
+	// Shut down clients, proxy, webhooks, and SQLite cleanly.
+	cliH1.CloseIdleConnections()
+	cliH2.CloseIdleConnections()
+	stopProxy()
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if err := sched.Shutdown(shutCtx); err != nil {
+		shutCancel()
+		t.Fatalf("webhook Shutdown: %v", err)
+	}
+	shutCancel()
+	cancelWH()
+	if err := st.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
+
+	// Verify SQLite has zero lingering locks via PRAGMA wal_checkpoint(TRUNCATE).
+	db, err := sql.Open("sqlite", filepath.Join(storeDir, "index.db"))
+	if err != nil {
+		t.Fatalf("open index.db: %v", err)
+	}
+	var busy, logFrames, checkpointed int
+	if err := db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE);").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		_ = db.Close()
+		t.Fatalf("wal_checkpoint failed: %v", err)
+	}
+	_ = db.Close()
+	if busy != 0 {
+		t.Fatalf("expected SQLite wal_checkpoint busy=0, got %d", busy)
+	}
+
+	// Verify goroutines and FDs return to baseline cleanly.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		if runtime.NumGoroutine() <= baseGoroutines+2 && (baseFDs < 0 || countOpenFDs() <= baseFDs+2) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	gotG := runtime.NumGoroutine()
+	if gotG > baseGoroutines+2 {
+		t.Fatalf("goroutine leak detected: baseline=%d current=%d", baseGoroutines, gotG)
+	}
+	if baseFDs >= 0 {
+		if gotFDs := countOpenFDs(); gotFDs > baseFDs+2 {
+			t.Fatalf("FD leak detected: baseline=%d current=%d", baseFDs, gotFDs)
 		}
 	}
 }
