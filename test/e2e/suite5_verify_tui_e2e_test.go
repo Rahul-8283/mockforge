@@ -213,9 +213,13 @@ func TestE2E_TUI02_LogMultiplexingAndNoTUIFallback(t *testing.T) {
 		t.Fatalf("EnsureRootCA: %v", err)
 	}
 
+	cfg := config.Default()
+	cfg.Proxy.Listen = "127.0.0.1:0"
+	cfg.Storage.Dir = t.TempDir()
+
 	var stdout, stderr bytes.Buffer
 	code, err := app.RunWrap(context.Background(), app.WrapOptions{
-		Config:    config.Default(),
+		Config:    cfg,
 		ConfigDir: caDir,
 		ChildArgs: []string{"sh", "-c", "echo wrapped-child-ok; exit 7"},
 		NoTUI:     true,
