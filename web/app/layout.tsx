@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "MockForge — Record real API calls and replay them offline",
+  title: "MockForge - Record real API calls and replay them offline",
   description:
     "Capture HTTPS traffic with a local proxy, replay saved responses offline, and test failures, streaming APIs, and signed webhooks without rewriting your app.",
 };

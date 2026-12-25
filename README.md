@@ -1,6 +1,6 @@
 <div align="center">
 
-# MockForge
+<h1><img src="web/app/icon.svg" width="38" height="38" alt="" align="absmiddle"> MockForge</h1>
 
 **Local TLS-Terminating MITM Proxy, Deterministic Record-Replay Engine & AI-Synthesized API Virtualizer**
 
