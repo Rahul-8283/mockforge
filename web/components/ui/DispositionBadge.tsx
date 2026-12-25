@@ -1,32 +1,22 @@
 import type { DispositionKind } from "@/lib/landing-data";
 
-const BADGE_CLASSES: Record<DispositionKind, string> = {
-  REPLAYED: "text-replayed bg-replayed-muted border-replayed-border",
-  RECORDED: "text-recorded bg-recorded-muted border-recorded-border",
-  "AI-SYNTH": "text-aisynth bg-aisynth-muted border-aisynth-border",
-  CHAOS: "text-chaos bg-chaos-muted border-chaos-border",
-  WEBHOOK: "text-webhook bg-webhook-muted border-webhook-border",
-  PASSTHROUGH:
-    "text-passthrough bg-passthrough-muted border-passthrough-border",
-  ERR: "text-err bg-err-muted border-err-border",
+const colors: Record<DispositionKind, string> = {
+  "REPLAYED": "#217153",
+  "RECORDED": "#225ca7",
+  "AI-SYNTH": "#7351a0",
+  "CHAOS": "#ae390b",
+  "WEBHOOK": "#8b5b07",
+  "PASSTHROUGH": "#60605b",
+  "ERR": "#af1c1c",
 };
 
-interface DispositionBadgeProps {
-  kind: DispositionKind;
-  label?: string;
-  className?: string;
-}
-
-export function DispositionBadge({
-  kind,
-  label,
-  className = "",
-}: DispositionBadgeProps) {
+export function DispositionBadge({ kind }: { kind: DispositionKind }) {
   return (
     <span
-      className={`inline-flex items-center justify-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wider uppercase leading-none whitespace-nowrap ${BADGE_CLASSES[kind]} ${className}`}
+      className="rounded px-1.5 py-1 text-center text-[11px] font-medium tracking-tight"
+      style={{ color: colors[kind], backgroundColor: `${colors[kind]}12` }}
     >
-      {label ?? kind}
+      {kind}
     </span>
   );
 }

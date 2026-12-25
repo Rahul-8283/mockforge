@@ -1,0 +1,38 @@
+.code {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #f0f0eb;
+  border: 1px solid #e1e1db;
+  padding: 9px 8px 9px 16px;
+  font: 13px/1.7 var(--mono);
+  letter-spacing: -.025em;
+  border-radius: 8px;
+  margin-top: 12px;
+}
+.code code { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.code > span:first-child { color: #b33e10; user-select: none; }
+.code button {
+  display: grid;
+  place-items: center;
+  color: #61615b;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 6px;
+}
+.code button:hover { background: #fff; color: var(--ink); }
+.status:not(:empty) {
+  position: absolute;
+  right: 4px;
+  bottom: calc(100% - 2px);
+  background: #222;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: white;
+  border-radius: 6px;
+}
+@media (max-width: 580px) {
+  .code { gap: 6px; font-size: 12px; padding-left: 10px; }
+}

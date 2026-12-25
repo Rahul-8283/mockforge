@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Footer } from "@/components/layout/Footer";
 import { Navbar } from "@/components/layout/Navbar";
-import { SmoothScroll } from "@/components/providers/SmoothScroll";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -16,23 +15,19 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "MockForge — Local TLS MITM Proxy, Offline Replay & AI API Virtualizer",
+  title: "MockForge — Record real API calls and replay them offline",
   description:
-    "Record real HTTPS API traffic once, replay offline in under 2 ms at $0 cost, inject deterministic chaos and signed webhooks, synthesize missing endpoints with AI, and verify schema drift—with zero app code changes.",
+    "Capture HTTPS traffic with a local proxy, replay saved responses offline, and test failures, streaming APIs, and signed webhooks without rewriting your app.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="flex min-h-full flex-col bg-background text-foreground">
-        <SmoothScroll>
-          <Navbar />
-          <main className="flex-1">{children}</main>
-          <Footer />
-        </SmoothScroll>
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable}`} data-scroll-behavior="smooth">
+      <body id="top">
+        <a href="#main" className="skip-link">Skip to content</a>
+        <Navbar />
+        <main id="main">{children}</main>
+        <Footer />
       </body>
     </html>
   );
