@@ -12,11 +12,11 @@ export default function Home() {
     <>
       <HeroSection />
       <EcosystemBar />
-      <ProblemSolution />
       <ArchitectureFlow />
-      <TuiShowcase />
       <FeatureGrid />
+      <TuiShowcase />
       <BenchmarkSection />
+      <ProblemSolution />
       <FinalCta />
     </>
   );

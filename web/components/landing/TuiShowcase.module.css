@@ -1,0 +1,118 @@
+.console {
+  border: 1px solid #d8d8d2;
+  overflow: hidden;
+  margin-top: 42px;
+  background: white;
+  border-radius: 16px;
+  box-shadow: 0 16px 40px -18px #2d26161f;
+}
+.toolbar, .views, .views button, .inspectorBar, .inspectorBar button, .feed label {
+  display: flex;
+  align-items: center;
+}
+.toolbar {
+  background: #f3f3ef;
+  border-bottom: 1px solid var(--line);
+  padding-inline: 26px;
+  justify-content: space-between;
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+.views { gap: 30px; }
+.views button {
+  gap: 9px;
+  min-height: 60px;
+  font: 530 15px var(--font-geist-sans), sans-serif;
+  letter-spacing: -.02em;
+}
+.views button:hover, .views button[aria-pressed="true"] { color: var(--ink); }
+.views button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--accent); }
+.views button[aria-pressed="true"] svg { color: #cd440f; }
+.traffic { display: grid; grid-template-columns: 53% 47%; }
+.traffic, .logs, .rules { min-height: 420px; font: 13px/1.6 var(--mono); letter-spacing: -.025em; }
+.feed { min-width: 0; }
+.feed label { gap: 11px; padding: 12px 22px; color: #64645e; border-bottom: 1px solid var(--line); }
+.feed input { width: 100%; padding-block: 6px; color: var(--ink); }
+.feed input::placeholder { color: #74746c; }
+.feed button {
+  padding: 16px 22px;
+  text-align: left;
+  display: grid;
+  grid-template-columns: 73px 3ch 1fr 7ch;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+}
+.feed > p { padding: 22px; }
+.feed button:hover { background: #f7f7f2; }
+.feed button[aria-pressed="true"] { background: #fff3eb; box-shadow: inset 3px 0 var(--accent); }
+.feed strong { font-weight: 600; }
+.feed button > span:last-child { text-align: right; color: var(--muted); }
+.endpoint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inspector, .logs { padding: 24px 30px; background: #1c1c1a; color: #f1f1ed; overflow-wrap: anywhere; min-width: 0; }
+.inspectorBar {
+  justify-content: space-between;
+  margin-bottom: 17px;
+  color: #bfbfba;
+  font-size: 12px;
+}
+.inspectorBar button {
+  gap: 7px;
+  padding: 6px 10px;
+  border: 1px solid #50504d;
+  border-radius: 6px;
+  color: white;
+}
+.inspectorBar button:hover, .inspectorBar button[aria-pressed="true"] { background: #444440; }
+.inspector details { color: #bfbfba; margin-block: 16px; }
+.inspector summary { cursor: pointer; }
+.inspector details p { margin-top: 8px; font-size: 12px; }
+.inspector b, .hint { color: #ff884e; font-weight: 500; }
+.inspector pre { white-space: pre-wrap; color: #cce2b4; line-height: 1.75; }
+.inspector > p + p, .logs p + p { margin-top: 12px; }
+.rules { padding: clamp(16px, 3vw, 42px); }
+.rules p { color: var(--muted); margin-bottom: 24px; }
+.rules button {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  gap: 16px;
+  padding: 24px 8px;
+}
+.rules button:hover { background: var(--paper); }
+.rules small { font-size: 12px; display: block; margin-top: 4px; color: var(--muted); }
+.rules i { background: #d5d5d0; width: 40px; border-radius: 25px; padding: 3px; }
+.rules i::after { display: block; content: ""; border-radius: 50%; width: 17px; height: 17px; background: white; transition: transform .18s; }
+.rules button[aria-checked="true"] i { background: var(--accent); }
+.rules button[aria-checked="true"] i::after { transform: translateX(17px); }
+
+@media (max-width: 1100px) {
+  .traffic, .logs, .rules { font-size: 12px; }
+  .feed button { gap: 10px; padding-inline: 14px; }
+  .inspector { padding: 22px; }
+}
+@media (max-width: 860px) {
+  .traffic { grid-template-columns: 1fr; }
+  .inspector { min-height: 310px; }
+  .toolbar > span { display: none; }
+  .feed button { padding: 12px 20px; }
+}
+@media (max-width: 600px) {
+  .toolbar { padding-inline: 15px; }
+  .views { width: 100%; justify-content: space-between; gap: 8px; }
+  .views button { font-size: 14px; min-height: 50px; gap: 6px; }
+  .views svg { width: 14px; }
+  .inspector, .logs { padding: 16px; }
+  .feed label { padding: 8px 14px; }
+  .feed button { grid-template-columns: 73px 3ch 1fr; padding: 10px 12px; gap: 8px; font-size: 11px; }
+  .feed button > span:last-child { display: none; }
+  .rules button { grid-template-columns: 1fr auto; gap: 8px; padding-inline: 0; overflow-wrap: anywhere; }
+  .rules button span:nth-child(2) { color: var(--muted); }
+  .rules i { grid-row: 1 / span 2; grid-column: 2; }
+}
+@media (max-width: 430px) {
+  .views svg { display: none; }
+}

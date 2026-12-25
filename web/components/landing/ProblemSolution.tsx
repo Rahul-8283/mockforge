@@ -1,106 +1,49 @@
-import { Check, Minus, X } from "lucide-react";
-import { DispositionBadge } from "@/components/ui/DispositionBadge";
-import { Reveal } from "@/components/ui/Reveal";
-import { COMPARISON_ROWS, PROBLEM_ITEMS } from "@/lib/landing-data";
+import { ArrowUpRight, Plus } from "lucide-react";
+import { LINKS } from "@/lib/landing-data";
+import styles from "./ProblemSolution.module.css";
 
-function CellValue({ value, highlight }: { value: string; highlight?: boolean }) {
-  if (value === "Yes") {
-    return (
-      <span
-        className={`inline-flex items-center gap-1 font-mono text-xs ${
-          highlight ? "font-semibold text-replayed" : "text-muted"
-        }`}
-      >
-        <Check className="h-3.5 w-3.5" />
-        Yes
-      </span>
-    );
-  }
-  if (value === "No") {
-    return (
-      <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-dim">
-        <X className="h-3.5 w-3.5" />
-        No
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-dim">
-      <Minus className="h-3.5 w-3.5" />
-      {value}
-    </span>
-  );
-}
+const questions = [
+  {
+    question: "Do I need to change my app?",
+    answer: "For clients that respect the HTTPS proxy and certificate settings, you can keep your existing SDK calls and URLs. MockForge sets the proxy and trust bundle for the command you wrap. Traffic to hosts outside your allowlist passes straight through.",
+  },
+  {
+    question: "What happens if I haven’t recorded a request?",
+    answer: "In auto mode, MockForge calls the live API and records the response. In replay mode, an unmatched request to an allowlisted host returns a 502 with details about the mismatch. You can opt into AI synthesis if you want a generated response instead.",
+  },
+  {
+    question: "Can my team use the same recordings?",
+    answer: "Yes. Review the scrubbed YAML files for private data, then share the cassettes with your team through version control. MockForge rebuilds its local SQLite index from those files on a fresh checkout.",
+  },
+  {
+    question: "How does this compare with hand-written mocks?",
+    answer: "A cassette captures the status, headers, body, and streaming timing of a real exchange. You can inspect the file, record it again when the API changes, and use mockforge verify to catch schema changes in CI.",
+  },
+  {
+    question: "Does replay cost anything?",
+    answer: "MockForge is open source under the MIT license. Local replays use the response on disk. Providers can still charge for the original recording, live verification, unmatched calls in auto mode, and optional AI synthesis.",
+  },
+];
 
 export function ProblemSolution() {
   return (
-    <section id="why" className="border-b border-border py-20 sm:py-24">
-      <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-        <Reveal>
-          <p className="font-mono text-xs uppercase tracking-wider text-replayed">
-            The Problem
-          </p>
-          <h2 className="mt-2 max-w-2xl text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
-            Stop burning API credits and fighting flaky sandboxes.
-          </h2>
-          <p className="mt-3 max-w-2xl text-base text-muted">
-            MockForge sits transparently at the network layer—no SDK base URL
-            rewrites, no <code className="text-foreground">if (MOCK_MODE)</code>{" "}
-            branches, and no stale hand-written fixtures.
-          </p>
-        </Reveal>
-
-        <div className="mt-12 grid gap-4 sm:grid-cols-2">
-          {PROBLEM_ITEMS.map((item, idx) => (
-            <Reveal key={item.id} delay={idx * 0.06}>
-              <article className="flex h-full flex-col rounded-[var(--radius-card)] border border-border bg-surface p-6 transition-colors hover:border-border-strong">
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <h3 className="text-base font-semibold text-foreground">
-                    {item.problem}
-                  </h3>
-                  <DispositionBadge kind={item.badge} />
-                </div>
-                <p className="text-sm leading-6 text-muted-dim">{item.pain}</p>
-                <p className="mt-3 border-t border-border-subtle pt-3 text-sm leading-6 text-muted">
-                  {item.solution}
-                </p>
-              </article>
-            </Reveal>
+    <section id="why" className="section" aria-labelledby="faq-title">
+      <div className={`container-wrap ${styles.layout}`}>
+        <div>
+          <p className="eyebrow">FAQ</p>
+          <h2 id="faq-title">Common questions.</h2>
+          <a className="text-link" href={LINKS.docs.troubleshooting} target="_blank" rel="noreferrer">
+            Troubleshooting guide <ArrowUpRight size={17} />
+          </a>
+        </div>
+        <div className={styles.questions}>
+          {questions.map(({question, answer}) => (
+            <details key={question}>
+              <summary>{question} <Plus size={20} /></summary>
+              <p>{answer}</p>
+            </details>
           ))}
         </div>
-
-        <Reveal delay={0.12} className="mt-10">
-          <div className="overflow-x-auto rounded-[var(--radius-card)] border border-border bg-surface">
-            <table className="w-full min-w-[560px] text-left text-sm">
-              <thead className="border-b border-border bg-surface-elevated font-mono text-[11px] uppercase tracking-wider text-muted-dim">
-                <tr>
-                  <th className="px-5 py-3.5">Capability</th>
-                  <th className="px-5 py-3.5">Live Sandboxes</th>
-                  <th className="px-5 py-3.5">Hand-Written Mocks</th>
-                  <th className="px-5 py-3.5 text-replayed">MockForge</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-subtle">
-                {COMPARISON_ROWS.map((row) => (
-                  <tr key={row.capability}>
-                    <td className="px-5 py-3.5 text-foreground">
-                      {row.capability}
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <CellValue value={row.sandboxes} />
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <CellValue value={row.handMocks} />
-                    </td>
-                    <td className="px-5 py-3.5 bg-replayed-muted/30">
-                      <CellValue value={row.mockforge} highlight />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Reveal>
       </div>
     </section>
   );

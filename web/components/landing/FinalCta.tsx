@@ -1,50 +1,54 @@
-import { ArrowRight, Download } from "lucide-react";
-import Link from "next/link";
-import { Reveal } from "@/components/ui/Reveal";
-import { LINKS } from "@/lib/landing-data";
+import { ArrowUpRight, Download } from "lucide-react";
+import { CopyCommand } from "@/components/ui/CopyCommand";
+import { INSTALL_QUICK_CMD, LINKS } from "@/lib/landing-data";
+import styles from "./FinalCta.module.css";
+
+const request = "curl -sS https://jsonplaceholder.typicode.com/todos/1";
 
 export function FinalCta() {
   return (
-    <section className="relative overflow-hidden py-20 sm:py-24">
-      <div
-        aria-hidden="true"
-        className="bg-dot-grid pointer-events-none absolute inset-0"
-      />
-      <div className="relative mx-auto max-w-4xl px-4 text-center sm:px-6 lg:px-8">
-        <Reveal>
-          <div className="rounded-2xl border border-border bg-surface/90 p-8 backdrop-blur sm:p-12">
-            <p className="font-mono text-xs uppercase tracking-wider text-replayed">
-              Ready in under 2 minutes
-            </p>
-            <h2 className="mt-3 text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
-              Ship faster without touching a single SDK client.
-            </h2>
-            <p className="mx-auto mt-3 max-w-xl text-sm leading-6 text-muted sm:text-base">
-              Download the single static binary for macOS or Windows, run{" "}
-              <code className="text-foreground">mockforge init</code>, and wrap
-              your FastAPI, Node.js, or Go app immediately.
-            </p>
-
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-              <Link
-                href="/setup"
-                className="inline-flex h-11 items-center gap-2 rounded-lg bg-replayed px-5 text-sm font-semibold text-background transition-opacity hover:opacity-90"
-              >
-                Open Setup &amp; FastAPI Guide
-                <ArrowRight className="h-4 w-4" />
-              </Link>
-              <a
-                href={LINKS.release}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex h-11 items-center gap-2 rounded-lg border border-border bg-background px-5 text-sm font-medium text-foreground transition-colors hover:border-border-strong"
-              >
-                <Download className="h-4 w-4 text-muted" />
-                Release {LINKS.version}
-              </a>
-            </div>
+    <section id="setup" className={`section ${styles.setup}`} aria-labelledby="setup-title">
+      <div className={`container-wrap ${styles.layout}`}>
+        <div>
+          <p className="eyebrow">Quickstart</p>
+          <h2 id="setup-title">Run your first replay.</h2>
+          <p className="section-lead">
+            Try a sample request with curl in an empty directory.
+            Install with Go or download a binary for macOS or Windows.
+          </p>
+          <div className={styles.links}>
+            <a className="button button-ink" href={LINKS.release} target="_blank" rel="noreferrer">
+              <Download size={17} /> Download {LINKS.version}
+            </a>
+            <a className="text-link" href={LINKS.repo + "#readme"} target="_blank" rel="noreferrer">
+              Read the docs <ArrowUpRight size={16} />
+            </a>
           </div>
-        </Reveal>
+        </div>
+        <ol className={styles.instructions}>
+          <li>
+            <h3>Install with Go</h3>
+            <CopyCommand command={INSTALL_QUICK_CMD} label="install command" />
+          </li>
+          <li>
+            <h3>Initialize the project</h3>
+            <p>This creates a local certificate authority and a starter configuration.</p>
+            <CopyCommand command="mockforge init" label="initialization command" />
+          </li>
+          <li>
+            <h3>Choose the API host</h3>
+            <p>Replace the <code>proxy</code> block in <code>mockforge.yaml</code> with the following.</p>
+            <CopyCommand yaml label="proxy configuration" command={`proxy:
+  listen: 127.0.0.1:8899
+  allowlist: [jsonplaceholder.typicode.com]`} />
+          </li>
+          <li>
+            <h3>Record online, then replay offline</h3>
+            <p>The first command contacts the API. The second reads the saved response from disk.</p>
+            <CopyCommand command={`mockforge --mode record wrap --no-tui -- ${request}`} label="record command" />
+            <CopyCommand command={`mockforge --mode replay wrap --no-tui -- ${request}`} label="replay command" />
+          </li>
+        </ol>
       </div>
     </section>
   );

@@ -1,0 +1,152 @@
+.hero { overflow: hidden; }
+.inner {
+  display: grid;
+  position: relative;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  padding-block: clamp(82px, 7.7vw, 118px) clamp(90px, 8.2vw, 132px);
+}
+.copy { z-index: 1; }
+.release {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #dcdcd7;
+  border-radius: 9px;
+  padding: 7px 12px 7px 14px;
+  color: #50504d;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -.01em;
+  line-height: 1.2;
+  background: #fff9;
+  transition: border-color .2s;
+}
+.release span {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 12px;
+  margin-right: 12px;
+  border-right: 1px solid #d7d7d1;
+  font: 500 12px/1.2 var(--mono);
+  letter-spacing: -.025em;
+  color: var(--ink);
+}
+.release span::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px #ff5d1118;
+}
+.release svg { margin-left: 6px; }
+.release:hover { border-color: #aaa; }
+.copy h1 {
+  margin: 28px 0 24px -.044em;
+  font-size: clamp(53px, 6.47vw, 91px);
+  line-height: 1.02;
+  letter-spacing: -.061em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.copy em { color: var(--accent); font-style: normal; }
+.copy p {
+  max-width: 26em;
+  color: #585854;
+  font-size: clamp(17px, 1.46vw, 20px);
+  line-height: 1.55;
+  letter-spacing: -.02em;
+}
+.actions { display: flex; gap: 14px; margin-top: 34px; }
+
+.art {
+  position: absolute;
+  width: 49%;
+  top: 50%;
+  right: -.8%;
+  aspect-ratio: 1.18;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+.grid {
+  position: absolute;
+  inset: -28% -45% -28% -26%;
+  background: radial-gradient(#d5d5ce .88px, transparent 1px) center / 17px 17px;
+  mask-image: radial-gradient(ellipse 54% 55% at 56% 50%, black 36%, transparent 100%);
+}
+.cassette {
+  position: absolute;
+  width: 92%;
+  height: auto;
+  mix-blend-mode: multiply;
+  transform: translateY(-2%) rotate(-4deg);
+}
+.marks { position: absolute; inset: 4% 0; }
+.marks i { position: absolute; width: 13px; height: 13px; }
+.marks i::before, .marks i::after {
+  content: "";
+  position: absolute;
+  inset: 6px 0;
+  background: #a4a49f;
+}
+.marks i::after { transform: rotate(90deg); }
+.marks i:nth-child(even) { right: 0; }
+.marks i:nth-child(n+3) { bottom: 0; }
+.signal {
+  position: absolute;
+  top: 34%;
+  height: 34%;
+  width: 147%;
+  left: -11.7%;
+  color: #ff7742;
+  mask-image: linear-gradient(to right, transparent, black 16%, black 80%, transparent 100%);
+}
+.signal svg { width: 100%; height: 100%; }
+.signal rect { animation: pulse 1.3s ease-in-out 3 alternate; }
+.signal rect:nth-child(3n) { animation-delay: -.35s; }
+.signal rect:nth-child(4n) { animation-delay: -.7s; }
+@keyframes pulse {
+  0%, 100% { transform: scaleY(1); }
+  60% { transform: scaleY(.35); }
+}
+.signal::after {
+  content: "";
+  position: absolute;
+  inset: -50% 27% -50% 12%;
+  background: white;
+  transform: rotate(-9deg);
+  border-radius: 30%;
+  filter: blur(12px);
+}
+
+@media (min-width: 761px) and (max-width: 1050px) {
+  .copy h1 { font-size: 6.9vw; }
+  .copy p { max-width: 41vw; font-size: 16px; }
+  .actions { gap: 10px; }
+  .actions a { min-height: 48px; padding-inline: 15px; font-size: 14px; }
+}
+@media (max-width: 760px) {
+  .inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-block: clamp(48px, 10vw, 72px) 36px;
+  }
+  .copy { text-align: center; }
+  .copy h1 { margin-block: 23px 20px; font-size: clamp(43px, 13.3vw, 74px); line-height: 1.04; }
+  .copy p { width: 100%; font-size: clamp(16px, 3.5vw, 18px); margin-inline: auto; text-wrap: pretty; }
+  .actions { justify-content: center; margin-top: 26px; gap: 10px; }
+  .art { position: relative; width: min(96%, 480px); top: auto; right: auto; transform: none; margin-top: 34px; }
+  .grid { inset: -15% -36%; background-size: 13px 13px; mask-position: -20px; }
+  .release { font-size: 12px; }
+  .signal { left: -23%; }
+  .signal::after { inset-inline: 19%; }
+}
+@media (max-width: 355px) {
+  .actions { gap: 7px; }
+  .actions a { font-size: 13px; padding-inline: 10px; }
+}

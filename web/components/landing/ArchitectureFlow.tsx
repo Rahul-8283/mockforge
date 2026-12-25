@@ -1,125 +1,69 @@
 "use client";
 
-import { AnimatePresence, motion } from "framer-motion";
-import { Check } from "lucide-react";
 import { useState } from "react";
-import { CopyCommand } from "@/components/ui/CopyCommand";
-import { DispositionBadge } from "@/components/ui/DispositionBadge";
-import { Reveal } from "@/components/ui/Reveal";
-import { PIPELINE_STAGES } from "@/lib/landing-data";
+import { ArrowRight, CassetteTape, CircleDot, Play, RotateCcw } from "lucide-react";
+import { HeroTerminal } from "./HeroTerminal";
+import styles from "./ArchitectureFlow.module.css";
+
+const steps = [
+  {
+    title: "Record a request",
+    icon: CircleDot,
+    detail: "Run your app through MockForge. When checkout creates an order, the proxy captures the request and the real API response.",
+    action: "Inspect cassette",
+  },
+  {
+    title: "Save a cassette",
+    icon: CassetteTape,
+    detail: "MockForge masks credentials and saves the exchange as a readable YAML file, called a cassette. Review it before sharing it with your team.",
+    action: "Replay offline",
+  },
+  {
+    title: "Replay offline",
+    icon: Play,
+    detail: "Run the same checkout again. MockForge matches the request and returns the saved response locally, without creating another order.",
+    action: "Start over",
+  },
+];
 
 export function ArchitectureFlow() {
-  const [activeId, setActiveId] = useState(PIPELINE_STAGES[0].id);
-  const current =
-    PIPELINE_STAGES.find((stage) => stage.id === activeId) ??
-    PIPELINE_STAGES[0];
-
+  const [step, setStep] = useState(0);
   return (
-    <section
-      id="architecture"
-      className="relative border-b border-border py-20 sm:py-24"
-    >
-      <div
-        aria-hidden="true"
-        className="bg-dot-grid-subtle pointer-events-none absolute inset-0"
-      />
-      <div className="relative mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-        <Reveal>
-          <p className="font-mono text-xs uppercase tracking-wider text-recorded">
-            End-to-End Architecture
-          </p>
-          <h2 className="mt-2 max-w-2xl text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
-            One deterministic pipeline from TLS handshake to CI drift check.
-          </h2>
-          <p className="mt-3 max-w-2xl text-base text-muted">
-            Click any stage to inspect the Go packages, behavior, and CLI
-            command powering it.
-          </p>
-        </Reveal>
-
-        {/* Stage selector strip */}
-        <div
-          role="tablist"
-          aria-label="MockForge pipeline stages"
-          className="mt-10 grid gap-2 sm:grid-cols-2 lg:grid-cols-5"
-        >
-          {PIPELINE_STAGES.map((stage) => {
-            const active = stage.id === current.id;
-            return (
+    <section id="architecture" className="section" aria-labelledby="flow-title">
+      <div className={`container-wrap ${styles.layout}`}>
+        <div>
+          <p className="eyebrow">How it works</p>
+          <h2 id="flow-title">One API call. <br />Unlimited replays.</h2>
+          <div className={styles.steps}>
+            {steps.map(({ title, icon: Icon, detail }, index) => (
               <button
-                key={stage.id}
-                role="tab"
+                key={title}
                 type="button"
-                aria-selected={active}
-                onClick={() => setActiveId(stage.id)}
-                className={`flex flex-col items-start rounded-xl border p-4 text-left transition-colors cursor-pointer ${
-                  active
-                    ? "border-replayed-border bg-surface-elevated"
-                    : "border-border bg-surface hover:border-border-strong"
-                }`}
+                aria-pressed={index === step}
+                aria-controls="request-demo"
+                onClick={() => setStep(index)}
               >
-                <div className="flex w-full items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] text-muted-dim tabular-nums">
-                    {stage.step}
-                  </span>
-                  <DispositionBadge kind={stage.badge} />
-                </div>
-                <span className="mt-3 text-sm font-semibold text-foreground">
-                  {stage.title}
-                </span>
-                <span className="mt-1 font-mono text-[11px] text-muted-dim">
-                  {stage.pkg}
-                </span>
+                <Icon size={20} />
+                <span>{title}</span>
+                <small>0{index + 1}</small>
+                {index === step && <span className={styles.detail}>{detail}</span>}
               </button>
-            );
-          })}
+            ))}
+          </div>
         </div>
-
-        {/* Detail card */}
-        <div className="mt-4 overflow-hidden rounded-[var(--radius-card)] border border-border bg-surface p-6 sm:p-8">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={current.id}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.22 }}
-              className="grid gap-8 lg:grid-cols-12 lg:items-center"
-            >
-              <div className="lg:col-span-6">
-                <div className="flex items-center gap-2.5">
-                  <span className="font-mono text-xs text-muted-dim tabular-nums">
-                    STAGE {current.step}
-                  </span>
-                  <DispositionBadge kind={current.badge} />
-                  <span className="font-mono text-xs text-muted-dim">
-                    {current.pkg}
-                  </span>
-                </div>
-                <h3 className="mt-3 text-2xl font-bold tracking-tight text-foreground">
-                  {current.title}
-                </h3>
-                <p className="mt-3 text-sm leading-6 text-muted">
-                  {current.summary}
-                </p>
-                <div className="mt-5">
-                  <CopyCommand command={current.command} />
-                </div>
-              </div>
-
-              <ul className="space-y-3 rounded-xl border border-border-subtle bg-background p-5 lg:col-span-6">
-                {current.highlights.map((point) => (
-                  <li
-                    key={point}
-                    className="flex items-start gap-2.5 text-sm leading-6 text-muted"
-                  >
-                    <Check className="mt-1 h-4 w-4 shrink-0 text-replayed" />
-                    <span>{point}</span>
-                  </li>
-                ))}
-              </ul>
-            </motion.div>
-          </AnimatePresence>
+        <div className={styles.player} id="request-demo">
+          <HeroTerminal step={step} />
+          <div className={styles.controls}>
+            <div className={styles.position}>
+              {steps.map(({title}, index) => (
+                <span key={title} data-filled={index <= step} />
+              ))}
+            </div>
+            <button type="button" onClick={() => setStep((step + 1) % steps.length)}>
+              {steps[step].action}
+              {step === steps.length - 1 ? <RotateCcw size={16} /> : <ArrowRight size={16} />}
+            </button>
+          </div>
         </div>
       </div>
     </section>

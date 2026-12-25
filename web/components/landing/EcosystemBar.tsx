@@ -1,25 +1,31 @@
-import { RUNTIMES } from "@/lib/landing-data";
+import Image from "next/image";
+import styles from "./EcosystemBar.module.css";
+
+// Wordmarks from github.com/gilbarbara/logos (CC0) and python.org/community/logos.
+const brands = [
+  { name: "OpenAI", file: "openai", width: 112, height: 28 },
+  { name: "Stripe", file: "stripe", width: 70, height: 29 },
+  { name: "Twilio", file: "twilio", width: 91, height: 28 },
+  { name: "Node.js", file: "nodejs", width: 74, height: 45 },
+  { name: "Python", file: "python", width: 122, height: 36 },
+  { name: "Go", file: "go", width: 68, height: 26 },
+];
 
 export function EcosystemBar() {
   return (
-    <section
-      aria-label="Supported runtimes and API ecosystems"
-      className="border-b border-border bg-surface/50"
-    >
-      <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6 sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8">
-        <p className="shrink-0 font-mono text-[11px] uppercase tracking-wider text-muted-dim">
-          Works unmodified with
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          {RUNTIMES.map((name) => (
-            <span
-              key={name}
-              className="rounded-md border border-border bg-background px-2.5 py-1 font-mono text-[11px] text-muted"
-            >
-              {name}
-            </span>
-          ))}
-        </div>
+    <section aria-label="Supported APIs and runtimes" className={styles.strip}>
+      <div className={`container-wrap ${styles.row}`}>
+        <p className={styles.label}>Works with</p>
+        {brands.map(({ name, file, width, height }) => (
+          <Image
+            key={file}
+            src={`/brands/${file}.svg`}
+            alt={name}
+            width={width}
+            height={height}
+            className={styles.brand}
+          />
+        ))}
       </div>
     </section>
   );
