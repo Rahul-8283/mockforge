@@ -1,0 +1,27 @@
+version: 1
+fingerprint: 9f4e2c1a7b309d4418e52a19bc34fe018723ab45cd67ef890123456789abcdef
+host: api.openai.com
+route_template: /v1/chat/completions
+source: recorded
+scrubbed: true
+recorded_at: "2026-12-04T09:56:12Z"
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    Authorization: "{{REDACTED_BEARER}}"
+    Content-Type: application/json
+  body: '{"messages":[{"content":"Say hello in two words","role":"user"}],"model":"gpt-4o-mini","stream":true}'
+response:
+  status: 200
+  headers:
+    Cache-Control: no-cache
+    Content-Type: text/event-stream
+  streaming: true
+  chunks:
+    - delta_ms: 48
+      data: "data: {\"id\":\"chatcmpl-demo-1\",\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n"
+    - delta_ms: 22
+      data: "data: {\"id\":\"chatcmpl-demo-1\",\"choices\":[{\"delta\":{\"content\":\" world!\"}}]}\n\n"
+    - delta_ms: 14
+      data: "data: [DONE]\n\n"

@@ -1,0 +1,20 @@
+version: 1
+fingerprint: 3b8a10f2e8c91a4470e12d4b0f91a63e52c8910b7d1a4c2f9e01ab3328cd4190
+host: api.razorpay.com
+route_template: /v1/orders
+source: recorded
+scrubbed: true
+recorded_at: "2026-12-04T09:55:00Z"
+request:
+  method: POST
+  path: /v1/orders
+  headers:
+    Authorization: "{{REDACTED_BEARER}}"
+    Content-Type: application/json
+  body: '{"amount":50000,"currency":"INR","receipt":"rcpt_demo_01"}'
+response:
+  status: 200
+  headers:
+    Content-Type: application/json
+  streaming: false
+  body: '{"id":"order_demo_001","entity":"order","amount":50000,"currency":"INR","receipt":"rcpt_demo_01","status":"created"}'

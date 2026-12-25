@@ -1,0 +1,38 @@
+version: 1
+fingerprint: 405af9da9dfbc93218aed697219dbdbca2916c855131bcc8cd489570257feffa
+host: jsonplaceholder.typicode.com
+route_template: /todos/1
+source: recorded
+scrubbed: true
+recorded_at: "2026-12-25T09:00:05Z"
+request:
+    method: GET
+    path: /todos/1
+    headers:
+        Accept: '*/*'
+        User-Agent: curl/8.14.1
+response:
+    status: 200
+    headers:
+        Access-Control-Allow-Credentials: "true"
+        Age: "0"
+        Alt-Svc: h3=":443"; ma=86400
+        Cache-Control: max-age=43200
+        Cf-Cache-Status: HIT
+        Cf-Ray: a6f6a7456bd8312a-AMS
+        Content-Type: application/json; charset=utf-8
+        Date: Fri, 25 Dec 2026 09:00:05 GMT
+        Etag: W/"53-hfEnumeNh6YirfjyjaujcOPPT+s"
+        Expires: "-1"
+        Nel: '{"report_to":"cf-nel","success_fraction":0.0,"max_age":604800}'
+        Pragma: no-cache
+        Report-To: '{"group":"cf-nel","max_age":604800,"endpoints":[{"url":"https://a.nel.cloudflare.com/report/v4?s={{REDACTED_HIGH_ENTROPY}}"}]}'
+        Server: cloudflare
+        Vary: Origin, Accept-Encoding
+        X-Content-Type-Options: nosniff
+        X-Powered-By: Express
+        X-Ratelimit-Limit: "3600000"
+        X-Ratelimit-Remaining: "3599999"
+        X-Ratelimit-Reset: "1790812826"
+    streaming: false
+    body: '{"completed":false,"id":1,"title":"delectus aut autem","userId":1}'

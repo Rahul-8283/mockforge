@@ -24,6 +24,7 @@ import (
 func TestRunWrapFailsFastWithoutRootCA(t *testing.T) {
 	cfg := config.Default()
 	cfg.Proxy.Listen = "127.0.0.1:0"
+	cfg.Storage.Dir = t.TempDir()
 
 	code, err := RunWrap(context.Background(), WrapOptions{
 		Config:    cfg,
@@ -58,6 +59,7 @@ func TestRunWrapFailsFastOnPortConflictBeforeSpawningChild(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "child-ran")
 	cfg := config.Default()
 	cfg.Proxy.Listen = occupied.Addr().String()
+	cfg.Storage.Dir = t.TempDir()
 
 	code, err := RunWrap(context.Background(), WrapOptions{
 		Config:    cfg,
