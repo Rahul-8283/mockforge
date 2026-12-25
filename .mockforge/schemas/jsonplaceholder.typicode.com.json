@@ -1,0 +1,43 @@
+{
+  "host": "jsonplaceholder.typicode.com",
+  "updated_at": "2026-12-25T09:00:05Z",
+  "endpoints": [
+    {
+      "method": "GET",
+      "route_template": "/todos/1",
+      "kind": "response",
+      "sample_count": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "completed": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "completed",
+          "id",
+          "title",
+          "userId"
+        ],
+        "x-sample-count": 1,
+        "x-property-counts": {
+          "completed": 1,
+          "id": 1,
+          "title": 1,
+          "userId": 1
+        }
+      }
+    }
+  ]
+}
