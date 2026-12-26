@@ -2,481 +2,1039 @@
 
 <h1><img src="web/app/icon.svg" width="38" height="38" alt="" align="absmiddle"> MockForge</h1>
 
-**Local TLS-Terminating MITM Proxy, Deterministic Record-Replay Engine & Gemini-Powered API Virtualizer**
+**Record real API calls once. Replay them offline.**
 
-*Record real HTTPS API flows once. Replay them offline in `< 2 ms` at `$0` cost. Inject realistic chaos, simulate signed stateful webhooks, and synthesize missing endpoints with Gemini—without changing a single line of application code.*
+A local HTTPS proxy for testing retries, streaming responses, and signed webhooks against the same traffic your app sees in production.
 
-<p>
-  <img src="https://img.shields.io/badge/Go-1.27.4-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.27.4" />
-  <img src="https://img.shields.io/badge/Platforms-macOS_%E2%80%A2_Windows-1F2937?style=for-the-badge&logo=apple&logoColor=white" alt="macOS and Windows" />
-  <img src="https://img.shields.io/badge/Binary-Single_Static_Executable-374151?style=for-the-badge&logo=gnubash&logoColor=white" alt="Single Static Binary" />
-  <img src="https://img.shields.io/badge/License-MIT-10B981?style=for-the-badge&logo=opensourceinitiative&logoColor=white" alt="MIT License" />
-</p>
+[![Go](https://img.shields.io/badge/Go-1.27.4-007D9C?logo=go&logoColor=white)](go.mod)
+[![macOS](https://img.shields.io/badge/macOS-arm64_%C2%B7_amd64-242424?logo=apple&logoColor=white)](.goreleaser.yaml)
+[![Windows](https://img.shields.io/badge/Windows-arm64_%C2%B7_amd64-0067B8?logo=go&logoColor=white)](.goreleaser.yaml)
+[![License](https://img.shields.io/badge/License-MIT-E34B12?logo=opensourceinitiative&logoColor=white)](LICENSE)
 
-<p>
-  <a href="#the-core-problem">Problem</a> •
-  <a href="#end-to-end-product-flow">Product Flow</a> •
-  <a href="#architecture">Architecture</a> •
-  <a href="#end-to-end-lifecycle-details">Lifecycle</a> •
-  <a href="#internal-package-boundaries">Packages</a> •
-  <a href="#configuration-and-cassette-data-model">Data Model & Config</a> •
-  <a href="#cli-command-reference">CLI</a> •
-  <a href="#end-to-end-tech-stack">Tech Stack</a> •
-  <a href="#key-engineering-challenges">Engineering Challenges</a>
-</p>
+[Why MockForge](#why-mockforge) · [Product flow](#from-capture-to-verification) · [Architecture](#architecture) · [Tech stack](#tech-stack) · [Quickstart](#quickstart) · [Checkout demo](#test-a-checkout) · [CLI](#command-reference)
 
 </div>
 
 ---
 
-## The Core Problem
+## Why MockForge
 
-Modern full-stack and AI applications rely heavily on paid, rate-limited, asynchronous third-party APIs (LLM streaming APIs, Razorpay/Stripe, Twilio, Maps, OAuth). During local development, CI runs, and hackathons, this creates four recurring bottlenecks:
+A checkout request fails twice. The third attempt succeeds. Then the payment service delivers the same signed event twice.
 
-1. **Direct API Burn & Rate Limits**: Every UI reload or integration test loop against an LLM, SMS/voice, or search endpoint consumes paid credits and triggers `429 Too Many Requests` quotas.
-2. **Flaky or Offline Development**: Campus Wi-Fi drops, corporate VPN blocks, or third-party sandbox outages stall your entire local build.
-3. **Painful Edge-Case Testing**: Deterministically reproducing a duplicate payment webhook, a mid-stream SSE token drop, a partial capture failure, or a 5-second upstream timeout against a live sandbox is slow or impossible.
-4. **Hand-Written Mocks Rot Fast**: Manually authored JSON fixtures take time to maintain, omit real headers and error envelopes, and silently diverge the moment an upstream provider changes its API.
+**Does the customer get one order or two?**
 
-**MockForge solves this at the network layer—with zero code changes in your application** (no rewriting SDK base URLs, no `if (MOCK_MODE)` branches).
+A successful checkout in a sandbox tells you little about that sequence. You need to control the order of events, keep the same order ID across retries, and observe what your application actually does with the second callback.
 
-| Approach | Zero App Code Changes | Offline `< 2 ms` Replay | SSE Timing & Mid-Stream Drops | Stateful IDs & Signed Webhooks | AI Cache-Miss Synthesis | Drift Detection |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Live Provider Sandboxes** | Yes | No | No | Slow / Flaky | No | N/A |
-| **Hand-Written JSON Mocks** | Rarely | Yes | No | Manual | No | No |
-| **MockForge** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** |
+MockForge lets you reproduce that sequence locally. Your application still makes HTTPS requests through its usual client. The proxy can play back a real exchange, simulate an order changing state, or interrupt the response at a point you choose.
 
----
+### Where the time goes
 
-## End-to-End Product Flow
+| Everyday task | What gets in the way | What you can repeat locally |
+| :--- | :--- | :--- |
+| Polish a streaming chat interface | Each refresh starts another model request | The same chunks and pauses, including an interrupted answer |
+| Debug checkout retries | A sandbox rarely rate-limits on cue | Two HTTP 429 responses followed by a successful capture |
+| Reproduce a customer-facing bug | The original response has changed | A reviewed recording of the relevant exchange |
+| Test a webhook handler | Delivery timing depends on another system | Signed callbacks with controlled delays and duplicates |
+| Run a regression suite | External availability changes from run to run | A fixed collection of request and response pairs |
+| Upgrade an SDK | The client starts sending different fields | A replay miss that exposes differences in the request |
 
-MockForge follows a six-stage development loop. Capture one representative flow from a real provider. Replay it locally while building. Add the exact failures your application must survive. Run the workflow offline in CI. Then verify a controlled sample against the live provider when you want to detect contract drift.
+### One recording, several experiments
+
+A **cassette** is a local file containing one HTTP exchange. It keeps the request metadata, the response, and any recorded stream chunks together. You can inspect it in an editor and reuse it across development sessions.
 
 ```mermaid
 flowchart LR
-    A["Existing application"] --> B["Scoped wrap environment"]
-    B --> C{"Host allowlisted?"}
-    C -->|No| D["Encrypted passthrough"]
-    C -->|Yes| E["Local TLS termination"]
-    E --> F["Semantic fingerprint"]
-    F --> G{"Cassette match?"}
-    G -->|Yes| H["Replay locally"]
-    G -->|No, record/auto| I["Call upstream and capture"]
-    G -->|No, replay| J["Gemini synthesis or 502"]
-    H --> K["State and chaos rules"]
-    I --> K
-    J --> K
-    K --> L["Response and signed webhook"]
-    style F fill:#fff0e5,stroke:#f45111,color:#26190f
-    style K fill:#fff0e5,stroke:#f45111,color:#26190f
+    API["Live API"] -->|Record| C[("Reviewed cassette")]
+    C --> UI["Replay the original response"]
+    C --> Retry["Fail the first two requests"]
+    C --> Slow["Add a delay"]
+    C --> Stream["Interrupt a recorded stream"]
+    UI --> Checks["Observe the application"]
+    Retry --> Checks
+    Slow --> Checks
+    Stream --> Checks
+    style C fill:#fff0e5,stroke:#f45111,color:#26190f
 ```
+
+For a frontend developer, this means the same loading state can be inspected after every change.
+For a backend developer, it means a retry policy can be exercised against a predictable failure.
+For a team, the recording gives everyone a concrete example of the exchange behind a bug.
+
+## From capture to verification
+
+Follow a single order lookup through the project. The application requests `GET /v1/orders/order_42` using its existing SDK.
+
+### First run · capture a baseline
+
+The wrapped client opens a connection through MockForge. If the hostname is on the allowlist, the proxy can inspect the request. In record mode it forwards the call, returns the provider response, and saves a scrubbed copy.
 
 ```mermaid
 sequenceDiagram
-    participant Dev as Developer
-    participant App as Existing app
-    participant MF as MockForge
-    participant API as Provider API
-    participant Store as Local cassette store
-    Dev->>MF: Configure allowlist and rules
-    Dev->>App: Run existing command through wrap
-    App->>MF: HTTPS request
-    MF->>Store: Normalize and look up fingerprint
-    alt Record or auto miss
-        MF->>API: Forward request
-        API-->>MF: Response or SSE stream
-        MF->>Store: Scrub and persist exchange
-    else Replay hit
-        Store-->>MF: Response and stream timing
-    else Replay miss with Gemini enabled
-        MF->>MF: Build scrubbed schema prompt
-        MF->>Store: Validate and persist generated response
-    end
-    MF-->>App: Response, injected fault, or state response
-    MF-->>App: Optional signed webhook callback
+    participant A as Order screen
+    participant P as MockForge
+    participant U as Orders API
+    participant S as Local store
+    A->>P: GET /v1/orders/order_42
+    P->>U: Forward request
+    U-->>P: 200 with order details
+    P-->>A: Deliver response
+    P->>P: Scrub captured data
+    P->>S: Write cassette and index fingerprint
 ```
 
-The result is a feedback loop. The first live call becomes a fixture. Every subsequent local call is fast and deterministic. Chaos and state rules turn that fixture into a realistic test surface. `verify` closes the loop by showing when the provider contract has changed.
+The application can use the live response immediately. The stored copy may contain placeholders for sensitive values, so check anything your application expects to read back.
+
+### Second run · take the provider out of the loop
+
+Switch to replay. If the request matches the stored fingerprint, MockForge returns the saved status, headers, and body. A matching local replay makes no request to the orders API.
+
+```mermaid
+sequenceDiagram
+    participant A as Order screen
+    participant P as MockForge
+    participant S as Local store
+    A->>P: Repeat lookup with a fresh request ID
+    P->>P: Ignore configured volatile fields
+    P->>S: Look up fingerprint
+    S-->>P: Recorded exchange
+    P-->>A: 200 with saved order details
+    A->>P: Request a different currency
+    P-->>A: 502 if unmatched and synthesis is off
+```
+
+A miss can be useful. If an SDK upgrade changes the currency or drops an important parameter, the test should draw attention to that change.
+
+### Third run · test recovery
+
+Keep the baseline and change one condition at a time. Start with the clean replay, then introduce a delay or a failed attempt. Compare what the user sees and what the backend writes.
+
+| Experiment | Expected evidence |
+| :--- | :--- |
+| Replay the original order | The same amount and currency appear. |
+| Add a two-second delay | The loading indicator clears when the request finishes. |
+| Fail the first two attempts | The client respects its retry budget. |
+| Deliver a second payment event | The database contains one fulfillment for the order. |
+| Return an incomplete response | The UI offers a recovery path and preserves user input. |
+
+### Later · check what changed upstream
+
+A saved response can remain perfectly reproducible after the real API has changed. Run a separate live verification job to find those differences. Review the report before refreshing a baseline.
+
+```mermaid
+flowchart LR
+    A["Capture"] --> B["Review"]
+    B --> C["Replay in tests"]
+    C --> D["Verify a live sample"]
+    D --> E{"Breaking change?"}
+    E -->|Yes| F["Update client and tests"]
+    F --> A
+    E -->|No| C
+```
+
+### What stays local
+
+| Operation | Network behavior |
+| :--- | :--- |
+| Replay a cassette hit | Reads from local storage. |
+| Simulate an order | Uses the current process's resource registry. |
+| Deliver a webhook | Sends a request to the configured receiver. Use a loopback target for local tests. |
+| Record or handle a normal `auto` miss | Contacts the upstream API. |
+| Reach a host outside the allowlist | Opens a passthrough tunnel to the destination. |
+| Generate a response or compile a scenario | Sends context to Gemini and requires a network connection. |
+| Verify a sample | Sends eligible requests to the live API. |
+
+Recording can incur normal provider charges. You can repeat a local hit without paying for another upstream call. Keep Gemini disabled during offline tests.
+
+## Checkout under failure
+
+The order lookup illustrates recorded replay. A checkout adds a second requirement. Each action must see the result of the previous action.
+
+MockForge can model the order in memory and generate an ID when the application creates it. A capture request uses that ID, and a successful transition schedules a webhook. The receiver runs its usual signature checks.
+
+```mermaid
+sequenceDiagram
+    participant App as Checkout
+    participant M as MockForge
+    participant H as Webhook handler
+    App->>M: POST /v1/orders
+    M-->>App: 200 created with order ID
+    loop First two capture attempts
+        App->>M: POST capture
+        M-->>App: 429 Retry-After
+    end
+    App->>M: POST capture
+    M-->>App: 200 captured
+    M->>H: Signed payment.captured
+    M->>H: Duplicate delivery
+    Note over H: Fulfill the order once
+```
+
+The example later in this guide uses a single `capture` transition. The first two requests fail before the state changes. Only the third attempt can trigger the payment event.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Created : Create order
+    Created --> Created : First rate limit
+    Created --> Created : Second rate limit
+    Created --> Captured : Capture succeeds
+    Captured --> Captured : Read current state
+    Captured --> Captured : Duplicate event delivered
+```
+
+The two deliveries represent the same business event. Your application decides how to prevent duplicate fulfillment. Inspect both the callback log and the final database state.
+
+[Run the checkout example](#test-a-checkout) after the [quickstart](#quickstart).
 
 ## Architecture
 
-MockForge compiles to a **single static Go binary** (`1.27.4`) that sits transparently between your local development process and external HTTPS APIs via scoped environment injection (`mockforge wrap -- <command>`).
+MockForge runs as a Go executable. The website is a separate frontend. You can use the entire proxy workflow without running a web server or provisioning a database.
 
 ```mermaid
 flowchart TB
-    subgraph App["Scoped Dev Process (mockforge wrap)"]
-        Proc["Node / Python / Go / curl"]
-        Env["HTTPS_PROXY + NODE_EXTRA_CA_CERTS + SSL_CERT_FILE + REQUESTS_CA_BUNDLE"]
-        WebhookSrv["Local Webhook Receiver (localhost:3000/webhooks/...)"]
-        Proc --- Env
-    end
-
-    subgraph MockForge["MockForge Single Static Binary"]
-        Proxy["MITM Proxy & Router (proxy/)"]
-        CA["Root CA & LRU Leaf Cert Mint (ca/)"]
-        Matcher["Semantic Request Fingerprinter (matcher/)"]
-        Chaos["Chaos & Fault Engine (chaos/)"]
-        State["Stateful Resource Tracker (state/)"]
-        Store["Cassette Store: YAML/JSON + SQLite Index (store/)"]
-        Synth["AI Cache-Miss Synthesizer & Schema Inferrer (synth/)"]
-        Webhook["Async Webhook Scheduler & HMAC Signer (webhook/)"]
-        Verify["Schema Drift Verifier (verify/)"]
-        TUI["Live Terminal Dashboard (tui/)"]
-    end
-
-    subgraph External["External Network"]
-        Allowlisted["Allowlisted APIs (api.example.com, api.razorpay.com, api.twilio.com)"]
-        NonAllowlisted["Non-Allowlisted / Pinned Hosts"]
-        LLM["Gemini API"]
-    end
-
-    Proc -->|"HTTPS CONNECT"| Proxy
-    Proxy -->|"Not in allowlist"| NonAllowlisted
-    Proxy -->|"Allowlisted SNI"| CA
-    CA -->|"Cached or minted ECDSA leaf cert"| Proxy
-    Proxy -->|"Normalized request"| Matcher
-    Matcher --> Chaos
-    Chaos -->|"Lookup cassette"| Store
-    Chaos <-->|"Track IDs & transitions"| State
-    Store -->|"Record or Verify"| Allowlisted
-    Store -->|"Cache Miss"| Synth
-    Synth -->|"Inferred schema + request"| LLM
-    LLM -->|"Validated JSON response"| Store
-    State -->|"Trigger event"| Webhook
-    Webhook -->|"Signed async HTTP POST"| WebhookSrv
-    Verify -->|"Sample cassettes vs live"| Allowlisted
-    Proxy -.->|"Live traffic stream"| TUI
-    Chaos -.->|"Live fault toggles"| TUI
+    CLI["MockForge CLI"] --> App["Wrapped process"]
+    App -->|HTTPS CONNECT| Gate{"Host on allowlist?"}
+    Gate -->|No| Tunnel["Encrypted TCP tunnel"]
+    Tunnel --> Live["Upstream API"]
+    Gate -->|Yes| TLS["Local TLS termination"]
+    CA["Local CA and leaf cache"] --> TLS
+    TLS --> Handler["HTTP/1.1 and HTTP/2 handler"]
+    Handler --> Match["Request fingerprint"]
+    Match --> Engine["Mode, state and fault rules"]
+    Engine -->|Record| Live
+    Live -->|Capture| Clean["Redaction"]
+    Clean --> Store[("Cassette files and SQLite index")]
+    Store -->|Replay| Engine
+    Engine -->|Transition| Hooks["Webhook scheduler"]
+    Hooks --> Receiver["Local handler"]
+    Engine -.->|Optional miss| AI["Schema-checked synthesis"]
+    AI --> Store
+    style Engine fill:#fff0e5,stroke:#f45111,color:#26190f
 ```
 
-### Request Disposition Decision Flow
+### Choose a mode
 
-Every intercepted request is routed through a deterministic pipeline and tagged in the TUI with one of five dispositions (`PASSTHROUGH`, `CHAOS`, `REPLAY`, `RECORD`, `AI-SYNTH`):
+These defaults apply to intercepted requests without synthesis, state, or fault rules. `auto` is the default when the configuration omits `mode`.
 
-```mermaid
-flowchart TD
-    In["Incoming TCP / CONNECT Request"] --> AllowCheck{"Host in mockforge.yaml allowlist?"}
-    AllowCheck -->|No| Pass["PASSTHROUGH: Raw TCP Tunnel Untouched"]
-    AllowCheck -->|Yes| TLS["Terminate TLS via SNI Leaf Cert (LRU Cache)"]
-    TLS --> Match["Normalize & Compute Semantic Fingerprint"]
-    Match --> ChaosCheck{"Matching Chaos or Scenario Rule?"}
-    ChaosCheck -->|Fault Triggered| Fault["CHAOS: Inject Latency, 429/502, Malformed JSON, or Stream Drop"]
-    ChaosCheck -->|Proceed| ModeCheck{"Operating Mode"}
-    ModeCheck -->|Record Mode| UpRecord["RECORD: Forward Upstream -> Scrub Secrets -> Save YAML + SQLite"]
-    ModeCheck -->|Replay or Auto Mode| IndexLookup{"Found in SQLite Cassette Index?"}
-    IndexLookup -->|Hit| StateApply["REPLAY: Apply State Machine & Stream Chunks (< 2 ms)"]
-    IndexLookup -->|Miss in Auto| UpAuto["RECORD: Call Real Upstream -> Infer Schema -> Save Cassette"]
-    IndexLookup -->|Miss in Replay| SynthCheck{"AI Cache-Miss Synthesis Enabled?"}
-    SynthCheck -->|Yes| AISynth["AI-SYNTH: Send Request + Host Schema to Gemini -> Validate -> Save Cassette"]
-    SynthCheck -->|No| MissErr["Return 502 MockForge Unrecorded Miss"]
-    StateApply --> WHCheck{"Triggers Async Webhook?"}
-    Fault --> WHCheck
-    UpRecord --> WHCheck
-    AISynth --> WHCheck
-    WHCheck -->|Yes| FireWH["Schedule & Sign Webhook (HMAC-SHA256) with Webhook Chaos"]
-    WHCheck -->|No| Done["Response Delivered to Dev App"]
-```
+| Mode | Matching cassette | No matching cassette | Best fit |
+| :--- | :--- | :--- | :--- |
+| `record` | Call upstream and refresh | Call upstream and save | Capture a baseline |
+| `replay` | Serve locally | Return a diagnostic 502 | Repeatable tests |
+| `auto` | Serve locally | Call upstream and save | Explore a new flow |
 
----
+**Offline scope matters.** A host outside the allowlist passes through to the network in every mode. An empty list intercepts nothing. For isolated tests, disable synthesis, avoid re-recording, and restrict outbound traffic in the test environment if required.
 
-## End-to-end lifecycle details
-
-### Scoped trust and interception
-
-`mockforge init` creates an ECDSA P-256 root CA in the user configuration directory. `mockforge wrap -- <command>` injects proxy and CA variables into the child process. The CA is not installed globally, and `ca.key` is never exposed to the child. Exact and wildcard allowlisted hosts are terminated locally. Other hosts remain raw TCP passthrough, preserving certificate-pinned services and local authentication providers.
-
-### Capture and match
-
-The matcher resolves route templates, removes configured volatile headers and query values, strips selected JSON fields recursively, sorts stable values, and hashes the canonical representation with SHA-256. Redaction runs before any cassette, SQLite, schema, or Gemini write. Streaming responses are captured as ordered chunks with `delta_ms`, then replayed with original timing or instantly with `--fast-stream`.
-
-### Replay, state, and callbacks
-
-A replay hit serves from YAML or JSON. A miss in `record` or `auto` forwards upstream and saves a scrubbed cassette. A miss in `replay` returns a diagnostic 502 unless Gemini synthesis is enabled. State resources generate IDs, enforce transitions, and keep chained requests consistent. Successful transitions can enqueue signed Razorpay, Stripe, Twilio, or generic webhook callbacks.
-
-```mermaid
-flowchart TD
-    Request["Request"] --> Fingerprint["Canonical fingerprint"]
-    Fingerprint --> Hit{"Cassette hit?"}
-    Hit -->|Yes| State["Apply state and chaos"]
-    Hit -->|No| Mode{"Mode"}
-    Mode -->|record or auto| Capture["Forward, redact, save"]
-    Mode -->|replay| Gemini{"Gemini enabled?"}
-    Gemini -->|Yes| Synthesize["Validate and save response"]
-    Gemini -->|No| Miss["Diagnostic 502 miss"]
-    Capture --> State
-    Synthesize --> State
-    State --> Response["Replay or simulated response"]
-```
-
-### Chaos and confidence
-
-Chaos rules add fixed or jittered latency, deterministic retry failures, custom response headers, malformed JSON, TCP resets, and SSE drops. The TUI exposes traffic, chaos, logs, filters, counters, and one-shot re-recording. `mockforge doctor` checks CA files, permissions, bundle health, ports, SQLite integrity, cassette hygiene, webhook readiness, and Gemini readiness.
+### How trust works
 
 ```mermaid
 sequenceDiagram
-    participant App as Application
-    participant MF as MockForge
-    participant Hook as Local webhook receiver
-    App->>MF: Capture or replay request
-    MF-->>App: 429, stream drop, or normal response
-    App->>MF: Retry request
-    MF-->>App: Successful state transition
-    MF->>Hook: Signed callback
-    MF->>Hook: Optional duplicate callback
+    participant CLI as mockforge wrap
+    participant App as Child process
+    participant P as Local proxy
+    participant CA as Local CA
+    CLI->>P: Start loopback listener
+    CLI->>App: Launch with proxy and trust variables
+    App->>P: CONNECT allowlisted host
+    P-->>App: Tunnel established
+    App->>P: TLS handshake
+    P->>CA: Get or mint host certificate
+    CA-->>P: Signed leaf
+    P-->>App: Negotiate HTTP/1.1 or HTTP/2
+    App->>P: HTTPS request
+    P-->>App: Live or replayed response
 ```
 
-### Drift verification
+- `wrap` sets `HTTP_PROXY`, `HTTPS_PROXY`, and lowercase equivalents for the child process. It adds loopback hosts to `NO_PROXY`.
+- Node receives `NODE_EXTRA_CA_CERTS` and, unless already set, `NODE_USE_ENV_PROXY=1`. Runtime support for environment proxies varies.
+- `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` point to the merged bundle so compatible clients can also validate public certificates.
+- The local root stays out of the system trust store. Keep `ca.key` private. Only intercept traffic you are authorized to inspect.
 
-`mockforge verify` samples recordings by host and route, sends controlled probes to the live API, compares status and response structure, and reports removed fields, type changes, or other findings. Mutating routes are skipped unless explicitly approved.
+Use exact hostnames or quoted wildcards such as `"*.example.com"`. A wildcard covers subdomains. Add `example.com` separately to include the apex.
 
----
+## What makes a replay match?
 
-## Internal Package Boundaries
-
-MockForge enforces strict separation between TLS networking, semantic matching, cassette persistence, stateful/chaos simulation, AI synthesis, drift verification, and terminal UI:
+Two requests can differ in a timestamp and still mean the same thing. Two requests that differ in currency probably should produce different responses. Matching rules let you express that distinction.
 
 ```mermaid
-flowchart TD
-    CLI["cmd / Cobra CLI & doctor/"] --> TUI["tui/ (Bubble Tea + Lip Gloss)"]
-    CLI --> Proxy["proxy/ (CONNECT Tunnel, HTTP/1.1, HTTP/2, SSE)"]
-    CLI --> Verify["verify/ (Live vs Cassette Schema Diff)"]
-    CLI --> Synth["synth/ (Schema Inferrer, Gemini Synth, NL Compiler)"]
-
-    Proxy --> CA["ca/ (ECDSA P-256 Root CA, SNI Leaf Mint, LRU, wrap)"]
-    Proxy --> Matcher["matcher/ (Canonicalizer, Volatile Stripper, Fingerprinter)"]
-    Proxy --> Chaos["chaos/ (Latency, Status, Retry Counters, Stream Drops)"]
-    Proxy --> Store["store/ (YAML/JSON Cassettes, Redactor, SQLite Index)"]
-    Proxy --> State["state/ (Resource Tracker & Transitions)"]
-
-    State --> Webhook["webhook/ (Async Scheduler & HMAC-SHA256 Signer)"]
-    Chaos --> Webhook
-    Synth --> Store
-    Verify --> Store
-    TUI -.->|"Hot-reload rules & live stream"| Chaos
-    TUI -.->|"One-key re-record"| Proxy
+flowchart LR
+    A["Method and host"] --> B["Resolve route"]
+    B --> C["Filter headers and query"]
+    C --> D["Normalize JSON"]
+    D --> E["SHA-256 fingerprint"]
+    E --> F[("Lookup")]
 ```
 
-| Package | Responsibility |
-| :--- | :--- |
-| `ca/` | ECDSA P-256 Root CA generation/loading, dynamic SNI leaf cert minting, `hashicorp/golang-lru/v2` cache, and scoped subprocess env injection (`wrap`). |
-| `proxy/` | HTTP/HTTPS `CONNECT` tunnel handler, allowlist vs. raw TCP passthrough router, HTTP/1.1 + HTTP/2 + SSE streaming interceptor. |
-| `matcher/` | Request canonicalizer, volatile header/field stripper, route-template matcher, and semantic SHA-256 request fingerprinter. |
-| `store/` | Git-friendly YAML/JSON cassette serializer, regex + Shannon entropy secret redactor, and embedded pure-Go SQLite index (`modernc.org/sqlite`). |
-| `state/` | Lightweight in-memory resource state tracker (created IDs, `created -> authorized -> captured` transitions, pagination cursors). |
-| `webhook/` | Async webhook job scheduler and cryptographic HMAC-SHA256 signature generator (`X-Razorpay-Signature`, `Stripe-Signature`, Twilio). |
-| `chaos/` | Rule evaluator for fixed/jittered latency, HTTP status overrides, retry-sequence counters, mid-stream TCP/SSE resets, and webhook chaos. |
-| `synth/` | Traffic-to-JSON-Schema inferrer, Gemini response generator, `jsonschema/v6` validator, and natural-language-to-YAML scenario compiler. |
-| `verify/` | Controlled live API sampler and structural JSON schema diffing engine for detecting API drift. |
-| `tui/` & `doctor/` | Live Charmbracelet dashboard (traffic disposition feed, inspector, live chaos toggle, single-key re-record) and environment health diagnostics. |
+For example, these requests share a fingerprint under the default query rules if the remaining headers and body match.
 
----
+```http
+GET /v1/orders?currency=INR&ts=101
+GET /v1/orders?ts=202&currency=INR
+```
 
-## Configuration and Cassette Data Model
+Changing `currency=INR` to `currency=USD` creates a different request. The matcher also sorts JSON object keys and ignores configured fields recursively.
 
-### Entity-Relationship Model
+| Setting | Purpose | Example |
+| :--- | :--- | :--- |
+| `matching.ignore_headers` | Exclude volatile headers | `X-Request-Id` |
+| `matching.ignore_query_params` | Exclude transient parameters | `ts`, `nonce` |
+| `matching.ignore_json_fields` | Exclude dynamic body fields | `created_at` |
+| `matching.route_templates` | Group paths and extract parameters | `/v1/orders/:id` |
+
+Keep business fields in the fingerprint. If two users receive different results for identical requests, isolate their recordings in separate `storage.dir` directories. Authorization and cookies are ignored by default.
+
+### Inside a cassette
 
 ```mermaid
 erDiagram
-    CASSETTE ||--o{ INTERACTION : contains
-    CASSETTE ||--o{ HOST_SCHEMA : infers
-    INTERACTION ||--o{ SSE_CHUNK : streams
-    INTERACTION ||--o| STATE_TRANSITION : triggers
-    STATE_TRANSITION ||--o{ WEBHOOK_JOB : schedules
-    CHAOS_RULE }o--o| INTERACTION : modifies
-    CHAOS_RULE }o--o| WEBHOOK_JOB : perturbs
-
+    CASSETTE ||--|| REQUEST : contains
+    CASSETTE ||--|| RESPONSE : returns
+    RESPONSE ||--o{ CHUNK : streams
     CASSETTE {
-        string host PK
+        string fingerprint
+        string host
         string route_template
-        string version
-        datetime updated_at
+        string source
+        bool scrubbed
     }
-    INTERACTION {
-        string fingerprint PK
+    REQUEST {
         string method
         string path
-        string source
-        int status_code
-        boolean scrubbed
-        datetime recorded_at
+        string query
+        string body
     }
-    SSE_CHUNK {
-        int sequence PK
+    RESPONSE {
+        int status
+        bool streaming
+        string body
+    }
+    CHUNK {
         int delta_ms
-        string payload
-    }
-    HOST_SCHEMA {
-        string host PK
-        string endpoint
-        string json_schema
-        string id_prefix
-    }
-    STATE_TRANSITION {
-        string entity_id PK
-        string resource_type
-        string from_state
-        string to_state
-    }
-    WEBHOOK_JOB {
-        string job_id PK
-        string target_url
-        string signature_header
-        int delay_ms
-        boolean duplicate
-    }
-    CHAOS_RULE {
-        string rule_name PK
-        string match_pattern
-        int latency_ms
-        int fail_until_attempt
-        int drop_at_chunk
+        string data
     }
 ```
 
-### Illustrative `mockforge.yaml` Configuration
+| Default location | What lives there |
+| :--- | :--- |
+| `mockforge.yaml` | Project settings, routes, and rules |
+| `.mockforge/cassettes/` | Reviewable YAML exchanges, or JSON with `storage.format: json` |
+| `.mockforge/index.db` | SQLite lookup index rebuilt from cassette files when absent |
+| `.mockforge/schemas/` | Inferred response schemas used by synthesis |
+
+The default non-streaming capture limit is **10 MiB**. Adjust `storage.max_capture_bytes` for larger payloads.
+
+Matching and redaction serve different purposes. Ignoring a field changes lookup behavior. The scrubber masks recognized credentials and sensitive values before persistence. Review bodies, URLs, and personal data before sharing any recording.
+
+See [cassette format](docs/cassette-format.md) for the file layout and [example configuration](mockforge.example.yaml) for more options.
+
+### How requests reach a response
+
+Record mode deliberately refreshes a fixture. Replay and auto first look for local data. A configured state resource can handle a request even when there is no cassette.
+
+```mermaid
+flowchart TD
+    Req["Intercepted request"] --> Record{"Record or armed refresh?"}
+    Record -->|Yes| Live["Forward and capture"]
+    Record -->|No| Lookup["Look up fingerprint"]
+    Lookup --> Fault{"Applicable status fault?"}
+    Fault -->|Yes| Fail["Return injected error"]
+    Fault -->|No| State{"Handled by a state resource?"}
+    State -->|Yes| Sim["Return resource and schedule matching event"]
+    State -->|No| Found{"Cassette found?"}
+    Found -->|Yes| Replay["Serve body or timed chunks"]
+    Found -->|No| AI{"Eligible for Gemini?"}
+    AI -->|Yes| Generate["Generate and validate"]
+    AI -->|No| Auto{"Auto mode?"}
+    Auto -->|Yes| Live
+    Auto -->|No| Miss["Report replay miss"]
+```
+
+A one-shot refresh is an explicit request to contact the provider. Use it on a selected traffic entry when you intend to replace one response. Avoid arming it for a request that could create a charge or trigger a message.
+
+### From a matching rule to a useful fixture
+
+Consider an orders endpoint that accepts currency, customer ID, and a client timestamp. The timestamp changes every time a test starts. The other fields affect what the customer sees.
+
+```json
+{
+  "currency": "INR",
+  "customer_id": "customer_42",
+  "timestamp": "2026-01-10T10:00:00Z",
+  "items": [
+    { "sku": "book", "quantity": 2 }
+  ]
+}
+```
+
+Use the following checks when choosing which fields to ignore.
+
+| Change | Expected result under the default body rules |
+| :--- | :--- |
+| Move `currency` after `items` | Same fingerprint for equivalent JSON objects |
+| Change only `timestamp` | Same fingerprint |
+| Change `quantity` from 2 to 3 | Different fingerprint |
+| Replace `customer_42` with `customer_87` | Different fingerprint |
+| Change the HTTP method | Different fingerprint |
+
+Route templates require the same care. A path parameter can be useful for grouping requests, but different IDs can refer to customers with different permissions. Use separate fixture directories if grouping them would hide a difference that matters.
+
+### How data moves through storage
+
+```mermaid
+flowchart TD
+    R["Captured request and response"] --> S["Redact recognized secrets"]
+    S --> F["Write YAML or JSON cassette"]
+    F --> I[("SQLite index")]
+    F --> H["Infer schema for suitable responses"]
+    Q["Incoming fingerprint"] --> I
+    I -->|File location| Read["Read cassette"]
+    Read --> Body["Decode response body"]
+    Read --> Chunks["Read timed chunks"]
+```
+
+The index accelerates lookup. The cassette holds the exchange. When moving a fixture set between machines, preserve the cassette directory structure and the matching configuration used to create it.
+
+| Data | Lifetime | What to do with it |
+| :--- | :--- | :--- |
+| CA private key | Local installation | Keep it private to the machine or test environment. |
+| Host leaf certificates | Process cache | Let the proxy mint them as needed. |
+| Scrubbed exchanges | Across runs | Review before copying or sharing. |
+| Retry counters | Proxy session | Reset before repeating an experiment. |
+| Simulated order state | Proxy session | Create fresh orders for a new run. |
+| Inferred schemas | Project storage | Inspect when a generated response has the wrong shape. |
+
+### Review a recording before reuse
+
+1. Confirm the hostname and method belong to the intended test.
+2. Inspect the URL path and query for customer identifiers or embedded credentials.
+3. Check request and response headers for application-specific authentication fields.
+4. Review text, nested JSON, and stream chunks for personal data.
+5. Confirm that any replacement values still let the client exercise the behavior under test.
+6. Replay with the original provider unavailable and confirm the expected traffic entry.
+
+Secret detection cannot identify every private field. A name, street address, or internal account label can look like ordinary application data.
+
+### Inside the Go application
+
+```mermaid
+flowchart TB
+    C["cmd/mockforge"] --> A["app"]
+    A --> CF["config"]
+    A --> CA["ca"]
+    A --> P["proxy"]
+    A --> T["tui"]
+    P --> M["matcher"]
+    P --> R["redact"]
+    P --> S["store"]
+    P --> F["chaos"]
+    P --> ST["state"]
+    P --> W["webhook"]
+    P --> AI["synth"]
+    AI --> S
+    C --> V["verify"]
+    V --> S
+    C --> D["doctor"]
+```
+
+| Where to look | Responsibility |
+| :--- | :--- |
+| [cmd/mockforge](cmd/mockforge/) | Parse flags, launch commands, and return exit codes. |
+| [app](app/) | Wire the proxy, storage, terminal, and child process together. |
+| [config](config/) | Load YAML, expand environment variables, apply defaults, and validate settings. |
+| [ca](ca/) | Manage root certificates, trust bundles, leaf caching, and child environment variables. |
+| [proxy](proxy/) | Handle CONNECT, TLS, HTTP routing, recording, replay, and traffic events. |
+| [matcher](matcher/) | Resolve templates, compute fingerprints, and explain near matches. |
+| [redact](redact/) | Replace recognized sensitive data before persistence. |
+| [store](store/) | Read and write cassettes, maintain the index, and store response schemas. |
+| [state](state/) | Track entities, list pages, and enforce transitions. |
+| [chaos](chaos/) | Match fault rules, track attempts, and reload configuration. |
+| [webhook](webhook/) | Schedule callbacks, sign payloads, and report delivery outcomes. |
+| [synth](synth/) | Infer schemas, validate Gemini output, and compile scenarios. |
+| [verify](verify/) | Select samples, restore credentials, and report live differences. |
+| [doctor](doctor/) | Diagnose the local environment. |
+| [tui](tui/) | Display events and control replay experiments. |
+| [test/e2e](test/e2e/) | Exercise integrations, failure cases, and performance. |
+| [web](web/) | Present the product through the standalone landing page. |
+
+### Streaming playback
+
+MockForge records chunks with inter-chunk delays. Replay preserves those pauses by default. Use `--fast-stream` to skip the waits when testing the assembled result.
+
+```mermaid
+sequenceDiagram
+    participant C as Cassette
+    participant P as Replay engine
+    participant UI as Streaming UI
+    C->>P: Chunk 1
+    P-->>UI: Flush data
+    C->>P: Chunk 2 and delta_ms
+    Note over P: Wait unless fast-stream is enabled
+    P-->>UI: Flush data
+    alt Drop rule triggered
+        P--xUI: Abort stream
+    else Normal playback
+        P-->>UI: Remaining chunks
+    end
+```
+
+## How Gemini fills a gap
+
+A recording answers a question you have already asked. Sometimes the UI needs an example of a response that you have never seen, such as an empty page for a new filter.
+
+MockForge can use an inferred schema to ask Gemini for a candidate response. It validates the result and stores a successful example so the next matching request can run locally. The generated data still needs review. A structurally valid answer can represent the wrong business outcome.
+
+Gemini can also turn a description of a failure into YAML rules. Once reviewed, the rules execute in the local proxy. See [Gemini setup](#gemini-setup) for the credential and example command.
+
+## How recordings stay useful
+
+A passing replay confirms your app still handles a saved response. Use `verify` separately to see whether the provider still returns the same shape.
+
+```mermaid
+flowchart LR
+    A["Sample cassettes"] --> B{"Safe route?"}
+    B -->|No| C["Skip"]
+    B -->|Yes| D["Probe live API"]
+    D --> E["Compare status and JSON fields"]
+    E --> F["Text or JSON report"]
+```
+
+## Tech stack
+
+| Layer | Technologies |
+| :--- | :--- |
+| Proxy | ![Go](https://img.shields.io/badge/Go-007D9C?style=flat-square&logo=go&logoColor=white) ![net/http](https://img.shields.io/badge/net%2Fhttp-292929?style=flat-square&logo=go&logoColor=white) ![HTTP/2](https://img.shields.io/badge/HTTP%2F2-292929?style=flat-square&logo=go&logoColor=white) ![TLS](https://img.shields.io/badge/TLS-292929?style=flat-square&logo=go&logoColor=white) ![LRU](https://img.shields.io/badge/LRU-292929?style=flat-square&logo=go&logoColor=white) ![singleflight](https://img.shields.io/badge/singleflight-292929?style=flat-square&logo=go&logoColor=white) |
+| Terminal | ![Cobra](https://img.shields.io/badge/Cobra-007D9C?style=flat-square&logo=go&logoColor=white) ![Bubble Tea](https://img.shields.io/badge/Bubble_Tea-9B428D?style=flat-square&logo=go&logoColor=white) ![Lip Gloss](https://img.shields.io/badge/Lip_Gloss-9B428D?style=flat-square&logo=go&logoColor=white) ![go-isatty](https://img.shields.io/badge/go--isatty-292929?style=flat-square&logo=go&logoColor=white) |
+| Storage | ![SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white) ![YAML v3](https://img.shields.io/badge/YAML_v3-A82432?style=flat-square&logo=yaml&logoColor=white) ![JSON Schema](https://img.shields.io/badge/JSON_Schema-292929?style=flat-square&logo=json&logoColor=white) |
+| Web | ![Next.js](https://img.shields.io/badge/Next.js-292929?style=flat-square&logo=nextdotjs&logoColor=white) ![React](https://img.shields.io/badge/React-185B70?style=flat-square&logo=react&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white) ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-08677C?style=flat-square&logo=tailwindcss&logoColor=white) ![Lucide](https://img.shields.io/badge/Lucide-AB3434?style=flat-square&logo=lucide&logoColor=white) |
+| 3D and motion | ![Three.js](https://img.shields.io/badge/Three.js-292929?style=flat-square&logo=threedotjs&logoColor=white) ![React Three Fiber](https://img.shields.io/badge/React_Three_Fiber-185B70?style=flat-square&logo=react&logoColor=white) ![Drei](https://img.shields.io/badge/Drei-185B70?style=flat-square&logo=react&logoColor=white) ![Motion](https://img.shields.io/badge/Motion-292929?style=flat-square&logo=framer&logoColor=white) ![Lenis](https://img.shields.io/badge/Lenis-292929?style=flat-square&logo=javascript&logoColor=white) |
+| AI | ![Google Gemini](https://img.shields.io/badge/Google_Gemini-6752B9?style=flat-square&logo=googlegemini&logoColor=white) |
+| Tooling | ![Node.js](https://img.shields.io/badge/Node.js-327429?style=flat-square&logo=nodedotjs&logoColor=white) ![npm](https://img.shields.io/badge/npm-AC2121?style=flat-square&logo=npm&logoColor=white) ![Shiki](https://img.shields.io/badge/Shiki-292929?style=flat-square&logo=typescript&logoColor=white) ![ESLint](https://img.shields.io/badge/ESLint-4B32C3?style=flat-square&logo=eslint&logoColor=white) ![GoReleaser](https://img.shields.io/badge/GoReleaser-007D9C?style=flat-square&logo=go&logoColor=white) ![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-225DC7?style=flat-square&logo=githubactions&logoColor=white) |
+
+See [Go dependencies](go.mod) and [website dependencies](web/package.json) for the complete manifests. The site includes optional animation and highlighting packages.
+
+## Quickstart
+
+This example needs Go **1.27.4** as specified in [go.mod](go.mod), curl, and one live HTTPS request. No provider account or AI key is required.
+
+### 1. Install the CLI from source
+
+From the repository root, install the local checkout into your Go binary directory. Make sure that directory is on your `PATH`.
+
+```sh
+go install ./cmd/mockforge
+mockforge version
+```
+
+### 2. Create a test project
+
+```sh
+mkdir mockforge-demo
+cd mockforge-demo
+mockforge init
+```
+
+`init` creates a local certificate authority (CA), a merged trust bundle, and a starter `mockforge.yaml`. It preserves an existing project config.
+
+In this new demo directory, replace the starter YAML with the following minimal configuration.
 
 ```yaml
 version: 1
-mode: auto # record | replay | auto
+mode: replay
+proxy:
+  listen: 127.0.0.1:8899
+  allowlist: [example.com]
+```
 
+### 3. Record a response
+
+```sh
+mockforge doctor
+mockforge wrap --no-tui --mode record -- curl -fsS https://example.com/
+```
+
+Look for `disposition=RECORDED` and a file under `.mockforge/cassettes/`. The mode override applies only to this run.
+
+### 4. Replay it
+
+```sh
+mockforge wrap --no-tui --mode replay -- curl -fsS https://example.com/
+```
+
+You should see the Example Domain page and `disposition=REPLAYED`. The proxy can now answer that request with the upstream unavailable.
+
+Change the path to see what an unrecorded request looks like.
+
+```sh
+mockforge wrap --no-tui --mode replay -- curl -i https://example.com/missing
+```
+
+Expect **HTTP 502** with a replay diagnostic. If you see a live response, check the allowlist and whether `NO_PROXY` excludes the host.
+
+### 5. Wrap your own app
+
+In your app directory, run `mockforge init`, edit `proxy.allowlist`, and pick the command you already use. These examples assume your client honors environment proxy settings.
+
+```sh
+mockforge wrap --mode record -- npm run dev
+mockforge wrap --mode replay -- python -m pytest
+mockforge wrap --mode replay --fast-stream --no-tui -- npm test
+```
+
+The `--` separates MockForge flags from the child command. Each `wrap` starts its own proxy, so run one example at a time on the default port.
+
+## Configure a project
+
+Use the minimal configuration first. Add the sections below as you need them. Each fragment belongs at the top level of `mockforge.yaml`. If a section already exists, merge its fields into the existing section.
+
+### Keep unrelated services outside the recording
+
+```yaml
 proxy:
   listen: 127.0.0.1:8899
   allowlist:
-    - api.example.com
-    - api.razorpay.com
-    - api.twilio.com
+    - orders.example.com
+    - "*.sandbox.example.com"
+```
 
+| Host | Result |
+| :--- | :--- |
+| `orders.example.com` | Exact match |
+| `payments.sandbox.example.com` | Wildcard match |
+| `eu.payments.sandbox.example.com` | Wildcard match |
+| `sandbox.example.com` | Passthrough unless listed separately |
+| `login.example.com` | Passthrough |
+
+Use the smallest host list that covers your test. If a client uses certificate pinning, leave that destination outside interception unless the client provides a compatible test configuration.
+
+### Separate fixture sets
+
+```yaml
+storage:
+  dir: .mockforge/checkout-sandbox
+  format: yaml
+  max_capture_bytes: 10485760
+```
+
+For different accounts or experiments, keep a separate configuration file per fixture set. Use the same file for recording and replaying a given set.
+
+```sh
+mockforge wrap -c checkout-sandbox.yaml --mode record -- npm run test:checkout
+mockforge wrap -c checkout-sandbox.yaml --mode replay -- npm run test:checkout
+```
+
+These examples assume your application defines a `test:checkout` script. Substitute the command your project uses.
+
+### Tune the request match
+
+```yaml
 matching:
   ignore_headers:
     - Authorization
+    - Proxy-Authorization
     - X-Request-Id
     - Date
+    - User-Agent
+    - Cookie
+    - X-Trace-Id
+  ignore_query_params: [ts, nonce, _t]
   ignore_json_fields:
     - timestamp
     - created_at
+    - updated_at
     - nonce
+    - request_id
     - idempotency_key
+  route_templates:
+    - /v1/orders
+    - /v1/orders/:id
+    - /v1/orders/:id/capture
+```
 
+Explicit lists replace the corresponding defaults. Keep any default entries you still need. If you change which fields participate in a fingerprint, capture the affected requests again.
+
+An idempotency key is often unique per run. If your test specifically checks how different keys affect the result, remove `idempotency_key` from the ignore list and control its value in the test.
+
+### Choose a client
+
+| Client | What to check |
+| :--- | :--- |
+| curl | Confirm the build accepts the scoped CA bundle and respects `HTTPS_PROXY`. |
+| Node.js | Check environment proxy support in the runtime and HTTP library. |
+| Python Requests | Check `REQUESTS_CA_BUNDLE` and whether the session trusts environment settings. |
+| Python HTTPX | Check `SSL_CERT_FILE` and environment proxy support. |
+| Go | Verify how the client loads roots on its target operating system. |
+
+On macOS, a Go client using the system certificate store may ignore `SSL_CERT_FILE`. A test-specific client can load the local root explicitly. Keep certificate verification enabled.
+
+### Run the proxy separately
+
+Use a standalone proxy when the application is launched by an IDE or a separate process manager.
+
+```sh
+mockforge replay --strict --no-tui
+```
+
+In a second terminal, point the client at the same listener and pass the CA bundle that `init` reported.
+
+```sh
+curl --proxy http://127.0.0.1:8899 \
+  --cacert "/path/to/mockforge/ca-bundle.pem" \
+  -i https://example.com/
+```
+
+Replace the bundle path with the local value. This assumes you recorded the quickstart request and started the standalone listener in that demo directory.
+
+Use `mockforge record --allowlist example.com` for a standalone recording session. Stop the existing listener first if both commands use port 8899.
+
+## Test a checkout
+
+A simulated orders API rejects the first two capture attempts, accepts the third, then sends a duplicate signed webhook.
+
+Save this as `checkout.yaml` alongside the demo config. Export `MOCKFORGE_RAZORPAY_WEBHOOK_SECRET` in your shell and configure the same test secret in your local receiver.
+
+```yaml
+version: 1
+mode: replay
+proxy:
+  allowlist: [orders.example.com]
+matching:
+  route_templates:
+    - /v1/orders
+    - /v1/orders/:id
+    - /v1/orders/:id/capture
+state:
+  resources:
+    - name: orders
+      collection_path: /v1/orders
+      item_template: /v1/orders/:id
+      id_prefix: order_
+      initial_status: created
+      strict: true
+      transitions:
+        capture:
+          from: [created]
+          to: captured
+          event: payment.captured
+chaos:
+  hot_reload: true
+  rules:
+    - name: rate-limit-capture
+      enabled: true
+      match: POST /v1/orders/:id/capture
+      fail_attempts: 2
+      fail_status: 429
+      fail_headers:
+        Retry-After: "1"
 webhooks:
   target_base_url: http://localhost:3000
   secrets:
     razorpay: ${MOCKFORGE_RAZORPAY_WEBHOOK_SECRET}
-    stripe: ${MOCKFORGE_STRIPE_WEBHOOK_SECRET}
+  rules:
+    - event: payment.captured
+      provider: razorpay
+      path: /webhooks/razorpay
+      duplicate: true
+      duplicate_delay_ms: 500
+```
 
+### Run the flow
+
+Start your webhook receiver on port 3000. Then open a wrapped shell so the order, retry counters, and callback scheduler share one proxy process.
+
+```sh
+mockforge wrap -c checkout.yaml --no-tui -- sh
+```
+
+Inside that shell, create an order and copy the returned `id` into the variable below.
+
+```sh
+api=https://orders.example.com/v1/orders
+curl -sS -H 'Content-Type: application/json' -d '{"amount":2500,"currency":"INR"}' "$api"
+
+id=order_REPLACE_ME
+for attempt in 1 2 3; do
+  curl -i -X POST "$api/$id/capture"
+  sleep 1
+done
+curl -sS "$api/$id"
+```
+
+Expect **429 → 429 → 200** and a final status of `captured`. Check that the receiver verified both signatures and applied the business action once. Keep the shell open for the checks below. Run `exit` when you finish.
+
+State lives in memory. Restarting the proxy resets resources. Recorded cassettes persist across runs. The webhook scheduler supports Razorpay, Stripe, Twilio, and generic signing.
+
+### More failure cases
+
+| Rule field | Test |
+| :--- | :--- |
+| `latency_ms`, `jitter_ms` | Does the UI stay responsive while a response is delayed? |
+| `fail_attempts`, `fail_status`, `fail_headers` | Does the client respect retry limits and response headers? |
+| `malformed_json` | Can the client recover when parsing fails? |
+| `tcp_reset_mid_body` | Does a partial response leave behind incorrect state? |
+| `sse_drop_at_chunk` | Can the user resume an interrupted stream? |
+
+### Inspect state after a retry
+
+Run these checks inside the same wrapped shell before exiting. The `api` and `id` variables come from the example above.
+
+```sh
+curl -i "$api/$id"
+curl -i "$api?limit=2"
+curl -i "$api?limit=2&starting_after=$id"
+```
+
+With only one order, a page after that ID may be empty. Create several orders to exercise pagination. Use the last ID from one page as the cursor for the next.
+
+| Check | What it reveals |
+| :--- | :--- |
+| Fetch the order after the first 429 | The failed capture left the resource in `created`. |
+| Fetch it after the successful retry | The original ID now resolves to `captured`. |
+| Attempt capture again | The configured transition accepts only `created` orders. |
+| Look up an unknown ID | Strict mode can surface a missing resource. |
+| Restart the wrapped shell | In-memory entities are gone. |
+
+### Choose which requests share a retry counter
+
+A retry test can give misleading results if another order consumes the first failure. Pick a counter scope that matches the experiment.
+
+| `counter_scope` | Counter groups | Useful for |
+| :--- | :--- | :--- |
+| `route` | Rule, method, and route template when available | A shared endpoint outage |
+| `instance` | Rule, method, and concrete request path | A separate retry sequence per order path |
+| `rule` | All requests matching the rule name | A failure budget shared across several routes |
+
+If two order IDs use the same template, the default route counter can be shared. Set `counter_scope: instance` on the checkout rule to give each ID its own first two failures.
+
+### Reproduce a slow response
+
+Apply this fragment to a configuration with a recorded order lookup. Use a fixed delay for repeatable assertions. Add jitter when exploring timing-sensitive behavior.
+
+```yaml
+chaos:
+  hot_reload: true
+  rules:
+    - name: slow-order-lookup
+      enabled: true
+      match: GET /v1/orders/:id
+      latency_ms: 2000
+      jitter_ms: 0
+```
+
+Check whether a second click sends another request while the first is pending. Navigate away before the response arrives and confirm that the old result cannot overwrite the new screen.
+
+### Test a broken payload
+
+```yaml
 chaos:
   rules:
-    - name: checkout_rate_limit_then_duplicate_webhook
-      match: POST /v1/payments/*/capture
-      fail_attempts: 2
-      fail_status: 429
-      retry_after_seconds: 1
-      webhook:
-        event: payment.captured
-        path: /webhooks/razorpay
-        duplicate: true
-        delay_ms: 3000
+    - name: malformed-order
+      enabled: true
+      match: GET /v1/orders/:id
+      malformed_json: true
+```
 
+Start with a cassette that contains valid JSON. Confirm that the client handles a parsing failure without showing a successful empty order. Disable the rule and replay again to test recovery.
+
+The first enabled matching rule wins. Put a narrow rule before a broad match, or disable competing rules while isolating a failure.
+
+### Interrupt an event stream
+
+```yaml
+chaos:
+  rules:
+    - name: interrupt-stream
+      enabled: true
+      match: POST /v1/chat
+      sse_drop_at_chunk: 5
+```
+
+Use a recorded streaming response with enough chunks to reach the drop point. A captured chunk is a unit of network data. It can contain part of one event or several events.
+
+| Observe | A useful assertion |
+| :--- | :--- |
+| Before the drop | Partial content is visible. |
+| At the drop | The client leaves the loading state. |
+| During recovery | Any automatic retries are bounded. |
+| After reconnecting | The UI handles repeated content correctly. |
+
+## Gemini setup
+
+Synthesis is off by default. Enable it when you need a plausible response for an unrecorded request. The model receives context from your project, so use approved test data and account for provider costs.
+
+```yaml
 synthesis:
   enabled: true
   provider: gemini
+  max_repair_retries: 2
 ```
 
-Export the only required AI credential before enabling synthesis or compiling a scenario.
+Set `GEMINI_API_KEY` in the environment that launches MockForge. Keep its value out of the project YAML. The same key powers scenario compilation.
 
 ```sh
-export GEMINI_API_KEY=your-gemini-key
+mockforge doctor --check-llm
 ```
 
-### Target Local Directory Layout
-
-```text
-~/.config/mockforge/
-├── ca.crt                  # Local ECDSA P-256 Root CA certificate
-└── ca.key                  # Root CA private key (never exposed to apps)
-
-<your-project>/
-├── mockforge.yaml          # Allowlist, matching rules, webhooks, chaos scenarios
-└── .mockforge/
-    ├── index.db            # Local SQLite lookup index (gitignored)
-    ├── schemas/            # Inferred host JSON Schemas
-    └── cassettes/          # Scrubbed, Git-committable YAML/JSON cassettes
-        ├── api.example.com/
-        ├── api.razorpay.com/
-        └── api.twilio.com/
-```
-
----
-
-## CLI Command Reference
+This diagnostic makes a live Gemini request. Ordinary recording and local replay work without a Gemini key.
 
 ```mermaid
-flowchart LR
-    Init["1. mockforge init (Create Local ECDSA Root CA)"] --> Doctor["2. mockforge doctor (Verify CA, Ports & Gemini Key)"]
-    Doctor --> Wrap["3. mockforge wrap -- npm run dev (Record / Auto / Replay)"]
-    Wrap --> Scenario["4. mockforge scenario '...' (Compile NL Edge Cases to YAML)"]
-    Wrap --> Verify["5. mockforge verify (Detect Live API Schema Drift)"]
-    Verify --> Git["6. Commit Scrubbed YAML Cassettes to Git"]
+flowchart TD
+    Miss["Eligible replay miss"] --> Schema["Select response schema"]
+    Schema --> Prompt["Prepare scrubbed context"]
+    Prompt --> Model["Request candidate JSON"]
+    Model --> Valid{"Matches schema?"}
+    Valid -->|Yes| Save["Save synthesized cassette"]
+    Save --> Next["Replay subsequent matches locally"]
+    Valid -->|No| Budget{"Retries left?"}
+    Budget -->|Yes| Model
+    Budget -->|No| Error["Return 502"]
+    style Save fill:#fff0e5,stroke:#f45111,color:#26190f
 ```
 
-| Command | Purpose |
-| :--- | :--- |
-| `mockforge init` | Generates the local ECDSA P-256 Root CA and initializes user configuration. |
-| `mockforge doctor` | Checks CA files, scoped proxy environment behavior, port availability, SQLite index, and Gemini API connectivity. |
-| `mockforge wrap -- <cmd>` | Launches any dev command (`node`, `python`, `go`, `curl`) with scoped proxy & CA env vars and starts the MITM engine + live TUI. |
-| `mockforge record` | Runs the proxy in explicit **Record** mode, capturing and scrubbing live responses into cassettes. |
-| `mockforge replay` | Runs the proxy strictly offline in **Replay** mode (`< 2 ms` latency, zero upstream network calls). |
-| `mockforge scenario "<prompt>"` | Compiles a natural-language edge case description into a deterministic local YAML chaos/webhook rule using inferred host schemas. |
-| `mockforge verify` | Samples recorded cassettes against live upstream APIs and reports structural schema drift (added, removed, or type-changed fields). |
+- `replay --strict` disables synthesis on misses. For `wrap --mode replay`, keep `synthesis.enabled` false for local-only responses on intercepted routes.
+- In `auto`, set `synthesis.offline_fallback: true` to prefer synthesis on a miss. The model call still needs connectivity.
+- A synthesized fixture is a test assumption. Confirm it against a real response before treating it as a provider contract.
 
-### Planned End-to-End Developer Workflow
+You can also generate fault rules from a description. The `scenario` command calls Gemini independently of automatic miss synthesis.
 
-```bash
-# 1. Generate local ECDSA P-256 Root CA once
-mockforge init
-
-# 2. Verify CA setup, proxy port binding, and optional Gemini synthesis key
-mockforge doctor
-
-# 3. Launch your app with zero code changes (records on miss, replays on hit)
-mockforge wrap -- npm run dev
-
-# 4. Compile a plain-English chaos & webhook edge case into local YAML
-mockforge scenario "simulate a Razorpay checkout where the first capture returns 429, the retry succeeds, and the webhook fires twice 3 seconds apart"
-
-# 5. Periodically verify recorded cassettes haven't drifted from live APIs
-mockforge verify
+```sh
+mockforge scenario --provider gemini --out retries.yaml "Return 429 twice on POST /v1/orders"
 ```
 
----
+Review the generated YAML before merging it. The `--apply` option updates your project configuration directly.
 
-## End-to-End Tech Stack
+## Verify live API drift
 
-| Layer | Technology / Library | Purpose |
+A passing replay confirms your app still handles a saved response. Use `verify` separately to see whether the provider still returns the same shape.
+
+```sh
+mockforge verify --host api.example.com --strict --json
+```
+
+Replace the host with one you recorded. Verification sends **live requests**. Supply fresh credentials through the environment or `verify.credentials` when recordings contain redacted values.
+
+By default, verification samples one cassette per route, flags removed fields and type changes, and tolerates added fields. GET and HEAD are eligible by default. Review `verify.safe_routes` carefully before including writes. `--allow-mutating` can trigger real side effects.
+
+### Read a verification report
+
+The verifier groups non-streaming cassettes by host, method, and route template. It excludes streaming responses from the sample. Keep stream behavior covered by replay tests.
+
+```yaml
+verify:
+  sample_per_route: 2
+  fail_on_removed_field: true
+  fail_on_type_change: true
+  fail_on_added_field: false
+```
+
+With this policy, a newly added optional field can appear in a report without failing the check. A removed field can break a client that expects it to be present.
+
+| Recorded response | Live response | Review |
 | :--- | :--- | :--- |
-| **Core Language & Runtime** | ![Go](https://img.shields.io/badge/Go_1.27.4-00ADD8?style=flat-square&logo=go&logoColor=white) | Single cross-platform static binary (macOS & Windows), low-latency concurrent proxying, first-class TLS and HTTP stdlib. |
-| **TLS MITM & Cert Minting** | ![TLS](https://img.shields.io/badge/crypto%2Ftls_%E2%80%A2_x509_%E2%80%A2_ecdsa-2C2255?style=flat-square&logo=letsencrypt&logoColor=white) ![LRU](https://img.shields.io/badge/hashicorp%2Fgolang--lru%2Fv2-7B42BC?style=flat-square&logo=go&logoColor=white) | Local ECDSA P-256 Root CA, dynamic SNI leaf cert signing, and fast in-memory LRU cert caching. |
-| **HTTP / HTTP2 / SSE Proxy** | ![HTTP](https://img.shields.io/badge/net%2Fhttp-00ADD8?style=flat-square&logo=go&logoColor=white) ![HTTP2](https://img.shields.io/badge/golang.org%2Fx%2Fnet%2Fhttp2-0B5FFF?style=flat-square&logo=go&logoColor=white) | `CONNECT` tunneling, transparent raw TCP passthrough, HTTP/2 framing, and chunk-accurate SSE streaming capture/replay. |
-| **Cassette Storage & Index** | ![YAML](https://img.shields.io/badge/gopkg.in%2Fyaml.v3-CB171E?style=flat-square&logo=yaml&logoColor=white) ![JSON](https://img.shields.io/badge/JSON-000000?style=flat-square&logo=json&logoColor=white) ![SQLite](https://img.shields.io/badge/modernc.org%2Fsqlite_%28No_CGO%29-003B57?style=flat-square&logo=sqlite&logoColor=white) | Human-readable, Git-committable cassette files paired with an embedded pure-Go SQLite index for instant lookups. |
-| **Schema Inference & Validation** | ![Go](https://img.shields.io/badge/Custom_Go_Inferrer-00ADD8?style=flat-square&logo=go&logoColor=white) ![JSON Schema](https://img.shields.io/badge/santhosh--tekuri%2Fjsonschema%2Fv6-000000?style=flat-square&logo=json&logoColor=white) | Derives JSON Schemas from recorded traffic, validates AI-synthesized responses, and detects live API schema drift. |
-| **Webhook Signing & Redaction** | ![HMAC](https://img.shields.io/badge/crypto%2Fhmac_%E2%80%A2_sha256-1E293B?style=flat-square&logo=openssl&logoColor=white) ![Entropy](https://img.shields.io/badge/Regex_%2B_Shannon_Entropy-F05032?style=flat-square&logo=git&logoColor=white) | Re-signs simulated local webhooks (Stripe/Razorpay/Twilio formats) and strips live secrets before disk persistence. |
-| **AI Synthesis Layer** | ![Gemini](https://img.shields.io/badge/Google_Gemini-8E75B2?style=flat-square&logo=googlegemini&logoColor=white) | Gemini HTTP client with structured JSON output for cache-miss endpoint synthesis and NL-to-YAML compilation. |
-| **CLI & Live TUI** | ![Cobra](https://img.shields.io/badge/Cobra-00ADD8?style=flat-square&logo=go&logoColor=white) ![Bubble Tea](https://img.shields.io/badge/Bubble_Tea_%26_Lip_Gloss-FF5F87?style=flat-square&logo=go&logoColor=white) | Clean subcommands (`init`, `wrap`, `record`, `replay`, `scenario`, `verify`, `doctor`) and live traffic/chaos terminal dashboard. |
-| **Testing & Release** | ![Go Test](https://img.shields.io/badge/go_test_--race_%E2%80%A2_httptest-00ADD8?style=flat-square&logo=go&logoColor=white) ![Actions](https://img.shields.io/badge/GitHub_Actions_%E2%80%A2_GoReleaser-2088FF?style=flat-square&logo=githubactions&logoColor=white) | Race-checked MITM/TLS integration suites across macOS and Windows runners with automated static binary releases. |
+| `{"amount":2500}` | `{"amount":3100}` | The numeric value changed while the type stayed the same. |
+| `{"amount":2500}` | `{"amount":"2500"}` | The amount changed from a number to a string. |
+| `{"id":"order_1"}` | `{}` | The response lost the ID field. |
+| `{"id":"order_1"}` | `{"id":"order_2","region":"IN"}` | The provider added a region field. |
 
----
+### Separate replay and live checks in CI
 
-## Key Engineering Challenges
+```mermaid
+flowchart TB
+    Build["Build application"] --> Local["Run replay tests"]
+    Local --> Match{"Expected responses?"}
+    Match -->|Yes| Pass["Regression suite passes"]
+    Match -->|No| Inspect["Inspect miss or assertion"]
+    Scheduled["Separate live job"] --> Verify["Verify reviewed routes"]
+    Verify --> Report["Inspect drift report"]
+    Report --> Decision{"Client change needed?"}
+    Decision -->|Yes| Update["Update tests and fixtures"]
+    Decision -->|No| Keep["Keep baseline"]
+```
 
-1. **Clean TLS MITM Without Breaking Developer Machines**: Managing per-process certificate trust consistently across Node.js (`NODE_EXTRA_CA_CERTS`), Python `requests`/`httpx` (`REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE`), Go, and `curl` on macOS and Windows—while transparently passing through non-allowlisted or certificate-pinned domains at the raw TCP layer.
-2. **Semantic Request Matching**: Naive URL+body hashing produces constant cache misses from rotating JWTs, timestamps, and random UUIDs. Designing a deterministic normalization pipeline that strips volatile metadata while still distinguishing genuinely distinct API calls and coordinating with stateful route templates (`/v1/orders/:id`).
-3. **Streaming & Chunk-Level Chaos**: Most mock proxies buffer entire responses before replying, breaking LLM token streaming. Preserving chunk boundaries and inter-chunk `delta_ms` timing—and injecting mid-stream TCP resets or HTTP/2 `RST_STREAM` drops—requires careful unbuffered streaming I/O.
-4. **Making AI Deterministic & Zero-Latency After Hit 1**: Constraining LLM outputs with inferred JSON Schemas, validating before persistence, and compiling natural-language edge cases into pure local YAML state machines eliminates latency, cost, and non-determinism from the live request path.
+For the replay job, prepare a clean test directory with the reviewed cassettes and matching configuration. Initialize trust in the job environment. Keep synthesis disabled and make sure the application fails when it receives an unexpected response.
 
----
+```sh
+mockforge init
+mockforge doctor --json
+mockforge wrap --mode replay --no-tui --fast-stream -- npm test
+```
 
-## Project Status & License
+Use the application's test command in place of `npm test`. The wrapped command's exit status matters. A client that ignores HTTP errors can still exit successfully after a replay miss.
 
-This repository contains the working MockForge implementation and its end-to-end documentation. The code is organized around the lifecycle phases (`ca/` and `proxy/` → `matcher/` and `store/` → `state/` and `webhook/` → `chaos/` → `synth/` → `verify/`, `tui/`, and `doctor/`).
+For live checks, use a dedicated test account and a reviewed host filter. In strict mode, breaking changes and verification errors produce a nonzero exit status. A skipped route has no live comparison.
 
-Licensed under the [MIT License](LICENSE).
+### Decide what to refresh
+
+1. Inspect the failing request and identify which input changed.
+2. Confirm that the recorded interaction still represents the intended behavior.
+3. Check for missing credentials or a provider outage before classifying a difference as drift.
+4. If the contract changed, update the client and its assertions.
+5. Record a fresh exchange against a controlled test account.
+6. Review the new cassette and rerun the local suite.
+
+## Read the traffic dashboard
+
+The terminal dashboard ties each request to a decision. The same HTTP status can have different causes. A 429 captured from a provider and a 429 from a retry rule need different fixes.
+
+| Traffic entry | What happened |
+| :--- | :--- |
+| `PASSTHROUGH` | A connection went through the proxy without local TLS interception. |
+| `FORWARDED` | The proxy sent the request upstream. |
+| `RECORDED` | MockForge captured the exchange for reuse. |
+| `REPLAYED` | The proxy served a local response, which can include a simulated resource. |
+| `CHAOS` | A configured fault affected the request. |
+| `AI-SYNTH` | A generated response handled a missing exchange. |
+| `WEBHOOK_SENT` | The callback scheduler reported a delivery. |
+| `WEBHOOK_DUPLICATE` | The scheduler sent an additional copy. |
+| `WEBHOOK_FAILED` | The receiver or delivery path needs attention. |
+| `ERROR` | Inspect the error summary, route, and fingerprint. |
+
+Use `--no-tui` for noninteractive runs. Keep logs private when request paths or error summaries could identify a customer.
+
+## Command reference
+
+| Command | Purpose | Useful options |
+| :--- | :--- | :--- |
+| `mockforge init` | Create CA files and starter config | `--config-dir`, `--force` to replace CA files |
+| `mockforge doctor` | Check trust, ports, storage, and readiness | `--json`, `--check-llm` |
+| `mockforge wrap -- <command>` | Start a proxy and launch a child | `--mode`, `--no-tui`, `--fast-stream` |
+| `mockforge record` | Run a standalone recording proxy | `--allowlist`, `--port` |
+| `mockforge replay` | Run a standalone replay proxy | `--strict`, `--fast-stream` |
+| `mockforge scenario "<description>"` | Generate YAML rules | `--provider`, `--out`, `--apply` |
+| `mockforge verify` | Compare recordings with live APIs | `--host`, `--strict`, `--json` |
+| `mockforge version` | Print build metadata | |
+
+Use `-c` to select a config file and `-v` for debug logs. With standalone proxies, configure your client's proxy and CA trust explicitly.
+
+**Terminal controls** — Switch between traffic, chaos, and logs with `1`, `2`, or `3`. Navigate with `j` and `k`, filter with `/`, toggle rules with `Space`, clear retry counters and in-memory resources with `c`, and quit with `q`. Pressing `r` arms a live re-record for the next matching request.
+
+## Development
+
+Run these checks from the repository root.
+
+```sh
+go vet ./...
+go test -race ./...
+go test ./test/e2e -run '^$' -bench '^BenchmarkReplayLatency$' -benchmem
+```
+
+**Measured replay latency** was **53.2 µs/op** across 22,004 iterations on an Apple M5 running macOS arm64. The [benchmark](test/e2e/perf_cross_runtime_test.go) records a small JSON response, shuts down the upstream, warms the connection, and times repeated requests. Larger payloads, new connections, and intentional delays change the result.
+
+To run the landing page locally, use [web/](web/).
+
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+[CI](.github/workflows/ci.yml) checks macOS and Windows builds. [GoReleaser](.goreleaser.yaml) packages amd64 and arm64 binaries.
+
+## Troubleshooting
+
+| Symptom | First check |
+| :--- | :--- |
+| No captured requests | Check `proxy.allowlist`, `NO_PROXY`, and whether the client honors proxy variables. |
+| TLS verification fails | Run `mockforge doctor`. Some clients use their own trust store or pin certificates. |
+| Unexpected 502 | Compare the route, query, headers, and body in the miss diagnostic. |
+| Missing callback | Check the receiver URL, shared secret, and transition event name. |
+
+[Architecture guide](docs/architecture.md) · [Cassette reference](docs/cassette-format.md) · [Troubleshooting guide](docs/troubleshooting.md) · [MIT License](LICENSE)
 
