@@ -1,3 +1,4 @@
+import { ScrollReel } from "@/components/landing/ScrollReel";
 import { HeroSection } from "@/components/landing/HeroSection";
 import { EcosystemBar } from "@/components/landing/EcosystemBar";
 import { ProblemSolution } from "@/components/landing/ProblemSolution";
@@ -11,6 +12,7 @@ export default function Home() {
   return (
     <>
       <HeroSection />
+      <ScrollReel />
       <EcosystemBar />
       <ArchitectureFlow />
       <FeatureGrid />
