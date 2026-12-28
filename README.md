@@ -1,19 +1,129 @@
 <div align="center">
 
-<h1><img src="web/app/icon.svg" width="38" height="38" alt="" align="absmiddle"> MockForge</h1>
+<p>
+  <img src="web/app/icon.svg" width="72" height="72" alt="MockForge logo" />
+</p>
 
-**Record real API calls once. Replay them offline.**
+<h1>MockForge</h1>
 
-A local HTTPS proxy for testing retries, streaming responses, and signed webhooks against the same traffic your app sees in production.
+<p><strong>Record live HTTPS APIs once. Replay them offline in &lt; 2&nbsp;ms at $0 cost.</strong></p>
 
-[![Go](https://img.shields.io/badge/Go-1.27.4-007D9C?logo=go&logoColor=white)](go.mod)
-[![macOS](https://img.shields.io/badge/macOS-arm64_%C2%B7_amd64-242424?logo=apple&logoColor=white)](.goreleaser.yaml)
-[![Windows](https://img.shields.io/badge/Windows-arm64_%C2%B7_amd64-0067B8?logo=go&logoColor=white)](.goreleaser.yaml)
-[![License](https://img.shields.io/badge/License-MIT-E34B12?logo=opensourceinitiative&logoColor=white)](LICENSE)
+<p>
+  A single static Go binary and local TLS-terminating MITM proxy that captures real API traffic,<br />
+  simulates retries, streaming drops, and signed webhooks, synthesizes missing endpoints with Gemini,<br />
+  and catches live schema drift — <strong>with zero code changes in your app.</strong>
+</p>
 
-[Why MockForge](#why-mockforge) · [Product flow](#from-capture-to-verification) · [Architecture](#architecture) · [Tech stack](#tech-stack) · [Quickstart](#quickstart) · [Checkout demo](#test-a-checkout) · [CLI](#command-reference)
+<p>
+  <a href="https://github.com/Rahul-8283/mockforge/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-FF5917?style=for-the-badge" alt="Release v1.0.0" /></a>
+  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27.4-007D9C?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.27.4" /></a>
+  <a href=".goreleaser.yaml"><img src="https://img.shields.io/badge/macOS_%C2%B7_Windows-arm64_%7C_amd64-242424?style=for-the-badge&logo=apple&logoColor=white" alt="macOS and Windows" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1F6FEB?style=for-the-badge" alt="MIT License" /></a>
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="20%"><strong>&lt; 2 ms</strong><br /><sub>Offline replay latency</sub></td>
+    <td align="center" width="20%"><strong>$0</strong><br /><sub>Repeat API cost</sub></td>
+    <td align="center" width="20%"><strong>0 lines</strong><br /><sub>App code changes</sub></td>
+    <td align="center" width="20%"><strong>HTTP/1.1 · h2 · SSE</strong><br /><sub>Protocol fidelity</sub></td>
+    <td align="center" width="20%"><strong>macOS · Windows</strong><br /><sub>Static binary (no CGO)</sub></td>
+  </tr>
+</table>
+
+<p>
+  <a href="#quickstart"><strong>Quickstart</strong></a> ·
+  <a href="#index"><strong>Full Index</strong></a> ·
+  <a href="#architecture"><strong>Architecture</strong></a> ·
+  <a href="#test-a-checkout"><strong>Checkout Demo</strong></a> ·
+  <a href="#verify-live-api-drift"><strong>Drift Verify</strong></a> ·
+  <a href="#command-reference"><strong>CLI Reference</strong></a> ·
+  <a href="https://github.com/Rahul-8283/mockforge/releases/tag/v1.0.0"><strong>Download v1.0.0</strong></a>
+</p>
 
 </div>
+
+---
+
+## Index
+
+<table width="100%">
+  <thead>
+    <tr>
+      <th align="left" width="34%">Overview &amp; Architecture</th>
+      <th align="left" width="33%">Setup, Config &amp; Docs</th>
+      <th align="left" width="33%">Testing, AI &amp; Operations</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td valign="top">
+        <strong><a href="#why-mockforge">Why MockForge</a></strong><br />
+        &nbsp;&nbsp;• <a href="#where-the-time-goes">Where the time goes</a><br />
+        &nbsp;&nbsp;• <a href="#one-recording-several-experiments">One recording, several experiments</a><br /><br />
+        <strong><a href="#from-capture-to-verification">From capture to verification</a></strong><br />
+        &nbsp;&nbsp;• <a href="#first-run--capture-a-baseline">First run · capture a baseline</a><br />
+        &nbsp;&nbsp;• <a href="#second-run--take-the-provider-out-of-the-loop">Second run · offline replay</a><br />
+        &nbsp;&nbsp;• <a href="#third-run--test-recovery">Third run · test recovery</a><br />
+        &nbsp;&nbsp;• <a href="#later--check-what-changed-upstream">Later · check upstream drift</a><br />
+        &nbsp;&nbsp;• <a href="#what-stays-local">What stays local</a><br /><br />
+        <strong><a href="#checkout-under-failure">Checkout under failure</a></strong><br /><br />
+        <strong><a href="#architecture">Architecture</a></strong><br />
+        &nbsp;&nbsp;• <a href="#choose-a-mode">Choose a mode</a><br />
+        &nbsp;&nbsp;• <a href="#how-trust-works">How trust works</a><br /><br />
+        <strong><a href="#what-makes-a-replay-match">What makes a replay match?</a></strong><br />
+        &nbsp;&nbsp;• <a href="#inside-a-cassette">Inside a cassette</a><br />
+        &nbsp;&nbsp;• <a href="#how-requests-reach-a-response">How requests reach a response</a><br />
+        &nbsp;&nbsp;• <a href="#from-a-matching-rule-to-a-useful-fixture">From a matching rule to a fixture</a><br />
+        &nbsp;&nbsp;• <a href="#how-data-moves-through-storage">How data moves through storage</a><br />
+        &nbsp;&nbsp;• <a href="#review-a-recording-before-reuse">Review a recording before reuse</a><br />
+        &nbsp;&nbsp;• <a href="#inside-the-go-application">Inside the Go application</a><br />
+        &nbsp;&nbsp;• <a href="#streaming-playback">Streaming playback</a>
+      </td>
+      <td valign="top">
+        <strong><a href="#how-gemini-fills-a-gap">How Gemini fills a gap</a></strong><br />
+        <strong><a href="#how-recordings-stay-useful">How recordings stay useful</a></strong><br />
+        <strong><a href="#tech-stack">Tech stack</a></strong><br /><br />
+        <strong><a href="#quickstart">Quickstart</a></strong><br />
+        &nbsp;&nbsp;• <a href="#1-install-the-cli-from-source">1. Install the CLI from source</a><br />
+        &nbsp;&nbsp;• <a href="#2-create-a-test-project">2. Create a test project</a><br />
+        &nbsp;&nbsp;• <a href="#3-record-a-response">3. Record a response</a><br />
+        &nbsp;&nbsp;• <a href="#4-replay-it">4. Replay it</a><br />
+        &nbsp;&nbsp;• <a href="#5-wrap-your-own-app">5. Wrap your own app</a><br /><br />
+        <strong><a href="#configure-a-project">Configure a project</a></strong><br />
+        &nbsp;&nbsp;• <a href="#keep-unrelated-services-outside-the-recording">Exclude unrelated services</a><br />
+        &nbsp;&nbsp;• <a href="#separate-fixture-sets">Separate fixture sets</a><br />
+        &nbsp;&nbsp;• <a href="#tune-the-request-match">Tune the request match</a><br />
+        &nbsp;&nbsp;• <a href="#choose-a-client">Choose a client</a><br />
+        &nbsp;&nbsp;• <a href="#run-the-proxy-separately">Run the proxy separately</a><br /><br />
+        <strong>Reference Docs</strong><br />
+        &nbsp;&nbsp;• <a href="docs/architecture.md">docs/architecture.md</a><br />
+        &nbsp;&nbsp;• <a href="docs/cassette-format.md">docs/cassette-format.md</a><br />
+        &nbsp;&nbsp;• <a href="docs/troubleshooting.md">docs/troubleshooting.md</a><br />
+        &nbsp;&nbsp;• <a href="docs/PRD.md">docs/PRD.md</a> · <a href="docs/TRD.md">docs/TRD.md</a>
+      </td>
+      <td valign="top">
+        <strong><a href="#test-a-checkout">Test a checkout</a></strong><br />
+        &nbsp;&nbsp;• <a href="#run-the-flow">Run the flow</a><br />
+        &nbsp;&nbsp;• <a href="#more-failure-cases">More failure cases</a><br />
+        &nbsp;&nbsp;• <a href="#inspect-state-after-a-retry">Inspect state after a retry</a><br />
+        &nbsp;&nbsp;• <a href="#choose-which-requests-share-a-retry-counter">Shared retry counters</a><br />
+        &nbsp;&nbsp;• <a href="#reproduce-a-slow-response">Reproduce a slow response</a><br />
+        &nbsp;&nbsp;• <a href="#test-a-broken-payload">Test a broken payload</a><br />
+        &nbsp;&nbsp;• <a href="#interrupt-an-event-stream">Interrupt an event stream</a><br /><br />
+        <strong><a href="#gemini-setup">Gemini setup</a></strong><br /><br />
+        <strong><a href="#verify-live-api-drift">Verify live API drift</a></strong><br />
+        &nbsp;&nbsp;• <a href="#read-a-verification-report">Read a verification report</a><br />
+        &nbsp;&nbsp;• <a href="#separate-replay-and-live-checks-in-ci">Separate replay &amp; live CI checks</a><br />
+        &nbsp;&nbsp;• <a href="#decide-what-to-refresh">Decide what to refresh</a><br /><br />
+        <strong><a href="#read-the-traffic-dashboard">Read the traffic dashboard</a></strong><br />
+        <strong><a href="#command-reference">Command reference</a></strong><br />
+        <strong><a href="#development">Development</a></strong><br />
+        <strong><a href="#troubleshooting">Troubleshooting</a></strong>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
