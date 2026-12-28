@@ -33,7 +33,6 @@ export function HeroSection() {
           <div className={styles.marks}><i /><i /><i /><i /></div>
           <Image
             className={styles.cassette}
-            data-cassette=""
             src="/mockforge-cassette-v2.png"
             alt=""
             width={1254}
