@@ -21,16 +21,23 @@ const order = {
 
 export function HeroTerminal({ step }: { step: number }) {
   const replay = step === 2;
+  const fault = step === 3;
   const saved = step === 1;
   return (
     <>
       <div className={styles.head}>
         <span><CassetteTape size={20} /> Interactive demo</span>
-        <span>0{step + 1} / 03</span>
+        <span>0{step + 1} / 04</span>
       </div>
       <div aria-live="polite" aria-atomic="true" className={styles.output}>
         <div key={step} className={styles.frame}>
-          {saved ? (
+          {fault ? (
+            <>
+              <p><b>POST</b> api.razorpay.com/v1/orders</p>
+              <pre>{'HTTP 429 Too Many Requests\nRetry-After: 1\n\n{\n  "error": "Rate limit exceeded"\n}'}</pre>
+              <span>Injected fault <strong>Retry in 1 s</strong></span>
+            </>
+          ) : saved ? (
             <>
               <p><b>YAML</b> post_v1_orders_3b8a10f2.yaml</p>
               <pre>{cassette}</pre>

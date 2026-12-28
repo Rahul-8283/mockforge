@@ -14,7 +14,7 @@ export function Footer() {
         <a href={LINKS.docs.architecture}>Architecture</a>
         <a href={LINKS.docs.cassettes}>Cassette format</a>
         <a href={LINKS.docs.troubleshooting}>Troubleshooting</a>
-        <a href={LINKS.repo}>GitHub <ArrowUpRight size={14} /></a>
+        <a href={LINKS.github} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={14} /></a>
         <a href={LINKS.linkedin} target="_blank" rel="noreferrer">LinkedIn <ArrowUpRight size={14} /></a>
       </nav>
       <a className="back-to-top" href="#top" aria-label="Back to top"><ArrowUp size={20} /></a>

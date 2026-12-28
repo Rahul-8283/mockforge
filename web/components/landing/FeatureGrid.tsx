@@ -11,8 +11,8 @@ const tools = [
   },
   {
     icon: Braces,
-    title: "Optional AI responses",
-    description: "Fill a missing response with Gemini, Claude, or OpenAI. MockForge validates the result against a schema and saves it for reuse.",
+    title: "Optional Gemini synthesis",
+    description: "Use Gemini to generate a missing response. MockForge validates it against a schema and saves it for local replay.",
   },
   {
     icon: FileCheck2,

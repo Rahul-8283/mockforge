@@ -7,8 +7,11 @@ export type DispositionKind =
   | "PASSTHROUGH"
   | "ERR";
 
+const GEMINI_STREAM_PATH = "/v1beta/models/gemini-2.5-flash:streamGenerateContent";
+
 export const LINKS = {
   repo: "https://github.com/Rahul-8283/mockforge",
+  github: "https://github.com/Rahul-8283",
   linkedin: "https://www.linkedin.com/in/rahul-ls",
   release: "https://github.com/Rahul-8283/mockforge/releases/tag/v1.0.0",
   docs: {
@@ -105,16 +108,16 @@ export const TUI_SAMPLE_EVENTS: TuiSampleEvent[] = [
     status: 200,
     latency: "1ms",
     method: "POST",
-    host: "api.openai.com",
-    path: "/v1/chat/completions",
+    host: "generativelanguage.googleapis.com",
+    path: `${GEMINI_STREAM_PATH}?alt=sse`,
     fp: "9f4e2c1a7b30",
-    reqHeaders: 'Authorization="{{REDACTED_BEARER}}" Content-Type="application/json"',
+    reqHeaders: 'x-goog-api-key="{{REDACTED_API_KEY}}" Content-Type="application/json"',
     respHeaders: 'Content-Type="text/event-stream" Cache-Control="no-cache"',
     body: "",
     sse: [
-      { delta: "+48ms", data: 'data: {"id":"chatcmpl-123","choices":[{"delta":{"content":"Hello"}}]}' },
-      { delta: "+22ms", data: 'data: {"id":"chatcmpl-123","choices":[{"delta":{"content":" world!"}}]}' },
-      { delta: "+14ms", data: "data: [DONE]" },
+      { delta: "+48ms", data: 'data: {"candidates":[{"content":{"parts":[{"text":"Hello"}],"role":"model"}}]}' },
+      { delta: "+22ms", data: 'data: {"candidates":[{"content":{"parts":[{"text":" world!"}],"role":"model"}}]}' },
+      { delta: "+14ms", data: 'data: {"candidates":[{"finishReason":"STOP"}]}' },
     ],
   },
   {
@@ -173,8 +176,8 @@ export const INITIAL_CHAOS_RULES: ChaosSampleRule[] = [
     enabled: true,
   },
   {
-    name: "llm-mid-stream-drop",
-    match: "POST /v1/chat/completions",
+    name: "gemini-mid-stream-drop",
+    match: `POST ${GEMINI_STREAM_PATH}`,
     fault: "sse_drop_at_chunk: 40 (RST_STREAM)",
     enabled: false,
   },

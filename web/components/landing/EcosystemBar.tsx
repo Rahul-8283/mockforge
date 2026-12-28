@@ -2,8 +2,9 @@ import Image from "next/image";
 import styles from "./EcosystemBar.module.css";
 
 // Wordmarks from github.com/gilbarbara/logos (CC0) and python.org/community/logos.
+// Gemini wordmark from @lobehub/icons-static-svg (MIT).
 const brands = [
-  { name: "OpenAI", file: "openai", width: 112, height: 28 },
+  { name: "Gemini", file: "gemini", width: 112, height: 28 },
   { name: "Stripe", file: "stripe", width: 70, height: 29 },
   { name: "Twilio", file: "twilio", width: 91, height: 28 },
   { name: "Node.js", file: "nodejs", width: 74, height: 45 },

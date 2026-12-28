@@ -9,7 +9,7 @@ const questions = [
   },
   {
     question: "What happens if I haven’t recorded a request?",
-    answer: "In auto mode, MockForge calls the live API and records the response. In replay mode, an unmatched request to an allowlisted host returns a 502 with details about the mismatch. You can opt into AI synthesis if you want a generated response instead.",
+    answer: "By default, auto mode calls the live API and records the response. In replay mode, a miss on an allowlisted host returns a diagnostic 502. You can enable Gemini synthesis with GEMINI_API_KEY to generate a response on a replay miss.",
   },
   {
     question: "Can my team use the same recordings?",
@@ -21,7 +21,7 @@ const questions = [
   },
   {
     question: "Does replay cost anything?",
-    answer: "MockForge is open source under the MIT license. Local replays use the response on disk. Providers can still charge for the original recording, live verification, unmatched calls in auto mode, and optional AI synthesis.",
+    answer: "MockForge is open source under the MIT license. Local replays use the response on disk. Recording, live verification, and unmatched calls in auto mode can incur provider charges. Optional Gemini synthesis can also incur API charges.",
   },
 ];
 
