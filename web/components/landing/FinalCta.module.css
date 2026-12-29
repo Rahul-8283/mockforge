@@ -1,0 +1,46 @@
+.setup { background: #f6f6f2; }
+.layout { display: grid; grid-template-columns: 38% 55%; justify-content: space-between; align-items: start; }
+.layout > div { position: sticky; top: calc(var(--header-height) + 48px); }
+.links { display: flex; align-items: center; flex-wrap: wrap; gap: 24px; margin-top: 30px; }
+.links > a:first-child { font-size: 15px; min-height: 48px; padding-inline: 18px; }
+.instructions { counter-reset: setup; }
+.instructions li { position: relative; counter-increment: setup; padding-left: 46px; }
+.instructions li:not(:last-child) { padding-bottom: 30px; }
+.instructions li::before {
+  content: counter(setup);
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: white;
+  font: 500 13px var(--mono);
+}
+.instructions li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 38px;
+  bottom: 8px;
+  left: 14px;
+  border-left: 1px solid #d3d3cc;
+}
+.instructions h3 { font-size: 20px; line-height: 30px; letter-spacing: -.035em; font-weight: 570; }
+.instructions p { margin-top: 6px; font-size: 15px; color: var(--muted); letter-spacing: -.01em; line-height: 1.6; }
+.instructions p code { font-size: .92em; color: var(--ink); }
+@media (max-width: 920px) {
+  .layout { grid-template-columns: 1fr; max-width: 640px; gap: 52px; }
+  .layout > div { position: static; }
+}
+@media (max-width: 550px) {
+  .instructions li { padding-left: 0; }
+  .instructions h3 { padding-left: 38px; font-size: 18px; }
+  .instructions li::before { width: 26px; height: 26px; top: 2px; }
+  .instructions li::after { display: none; }
+  .instructions p { margin-top: 10px; }
+  .links { gap: 16px; }
+  .links > a:first-child { padding-inline: 12px; font-size: 14px; }
+}
